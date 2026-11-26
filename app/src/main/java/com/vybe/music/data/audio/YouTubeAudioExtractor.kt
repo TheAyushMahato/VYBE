@@ -93,7 +93,7 @@ object YouTubeAudioExtractor {
     fun getCachedStreamUrl(trackId: String): String? {
         val now = System.currentTimeMillis()
         val cached = streamUrlCache[trackId]
-        return if (cached != null && now < cached.expiresAtMillis) cached.url else audioStreamCache[trackId]
+        return if (cached != null && now < cached.expiresAtMillis) cached.url else null
     }
 
     fun splitArtists(artist: String): List<String> {
@@ -672,9 +672,9 @@ object YouTubeAudioExtractor {
                     compareByDescending<AdaptiveAudioStream> { stream ->
                         val effBitrate = if (stream.averageBitrate > 0) stream.averageBitrate else stream.bitrate
                         when (stream.itag) {
-                            251 -> 130_000_000 + effBitrate // Pristine 48kHz Opus adaptive audio (~160kbps studio master)
-                            141 -> 120_000_000 + effBitrate // Top: M4A/AAC 256kbps (universal hardware-decoded)
-                            140 -> 100_000_000 + effBitrate // High: M4A/AAC 128kbps (universal hardware-decoded)
+                            141 -> 130_000_000 + effBitrate // Top: M4A/AAC 256kbps (unthrottled, pristine hardware-decoded)
+                            140 -> 120_000_000 + effBitrate // High: M4A/AAC 128kbps (unthrottled, fast hardware-decoded)
+                            251 -> 100_000_000 + effBitrate // Opus adaptive audio (~160kbps)
                             250 -> 40_000_000 + effBitrate
                             249 -> 20_000_000 + effBitrate
                             139 -> 10_000_000 + effBitrate

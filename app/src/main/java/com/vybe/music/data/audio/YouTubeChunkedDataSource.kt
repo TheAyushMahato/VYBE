@@ -23,7 +23,7 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class YouTubeChunkedDataSource(
     private val httpDataSource: HttpDataSource,
-    private val chunkSize: Long = 1_500_000L // 1.5 MB chunks (YouTube CDN supports up to 2MB reliably)
+    private val chunkSize: Long = 512 * 1024L // 512 KB chunks (matches CacheDataSink fragment size, zero throttling)
 ) : DataSource {
 
     companion object {
@@ -102,7 +102,10 @@ class YouTubeChunkedDataSource(
         if (!isProgressiveGoogleVideo) {
             currentChunkSize = if (totalLength != C.LENGTH_UNSET.toLong()) totalLength else Long.MAX_VALUE
             bytesReadInCurrentChunk = 0L
-            httpDataSource.open(currentDataSpec!!)
+            val res = httpDataSource.open(currentDataSpec!!)
+            if (totalLength == C.LENGTH_UNSET.toLong() && res != C.LENGTH_UNSET.toLong()) {
+                totalLength = res
+            }
             return
         }
 
@@ -112,12 +115,18 @@ class YouTubeChunkedDataSource(
             return
         }
 
-        val available = if (streamClen != C.LENGTH_UNSET.toLong()) {
-            streamClen - start
-        } else if (totalLength != C.LENGTH_UNSET.toLong()) {
-            totalLength - (start - currentDataSpec!!.position)
+        val remainingInRequest = if (totalLength != C.LENGTH_UNSET.toLong()) {
+            maxOf(0L, totalLength - (start - currentDataSpec!!.position))
+        } else if (streamClen != C.LENGTH_UNSET.toLong()) {
+            maxOf(0L, streamClen - start)
         } else {
             chunkSize
+        }
+
+        val available = if (streamClen != C.LENGTH_UNSET.toLong()) {
+            minOf(remainingInRequest, maxOf(0L, streamClen - start))
+        } else {
+            remainingInRequest
         }
 
         val chunkLen = minOf(maxOf(0L, available), chunkSize)
@@ -132,12 +141,11 @@ class YouTubeChunkedDataSource(
         bytesReadInCurrentChunk = 0L
 
         val cleanUriString = uriString.replace(Regex("[&?]range=\\d+-\\d+"), "")
-        val rangeParam = if (cleanUriString.contains("?")) "&range=$start-$end" else "?range=$start-$end"
-        val chunkUri = Uri.parse(cleanUriString + rangeParam)
+        val chunkUri = Uri.parse(cleanUriString)
 
         val chunkDataSpec = currentDataSpec!!.buildUpon()
             .setUri(chunkUri)
-            .setPosition(0) // With &range= on the URL, googlevideo returns bytes starting from offset 0 of this range
+            .setPosition(start)
             .setLength(chunkLen)
             .build()
 
@@ -145,7 +153,20 @@ class YouTubeChunkedDataSource(
             httpDataSource.close()
         } catch (_: Exception) {}
 
-        httpDataSource.open(chunkDataSpec)
+        val openedLen = httpDataSource.open(chunkDataSpec)
+        if (streamClen == C.LENGTH_UNSET.toLong()) {
+            val contentRange = httpDataSource.responseHeaders["Content-Range"]?.firstOrNull()
+            if (!contentRange.isNullOrBlank()) {
+                val match = Regex("/(\\d+)").find(contentRange)
+                val detected = match?.groupValues?.get(1)?.toLongOrNull()
+                if (detected != null && detected > 0L) {
+                    streamClen = detected
+                    if (totalLength == C.LENGTH_UNSET.toLong()) {
+                        totalLength = maxOf(0L, streamClen - currentDataSpec!!.position)
+                    }
+                }
+            }
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -179,13 +200,22 @@ class YouTubeChunkedDataSource(
             } else if (bytesRead == C.RESULT_END_OF_INPUT) {
                 if (streamClen != C.LENGTH_UNSET.toLong() && currentPosition >= streamClen) {
                     C.RESULT_END_OF_INPUT
+                } else if (totalLength != C.LENGTH_UNSET.toLong() && currentPosition - currentDataSpec!!.position >= totalLength) {
+                    C.RESULT_END_OF_INPUT
                 } else {
-                    // Try next chunk
+                    // Open next chunk cleanly
                     openChunkWithRetry(currentPosition)
                     if (currentChunkSize <= 0L) {
                         C.RESULT_END_OF_INPUT
                     } else {
-                        read(buffer, offset, length)
+                        val nextToRead = minOf(length.toLong(), currentChunkSize - bytesReadInCurrentChunk).toInt()
+                        if (nextToRead <= 0) return C.RESULT_END_OF_INPUT
+                        val nextBytes = httpDataSource.read(buffer, offset, nextToRead)
+                        if (nextBytes > 0) {
+                            bytesReadInCurrentChunk += nextBytes
+                            currentPosition += nextBytes
+                        }
+                        nextBytes
                     }
                 }
             } else {
@@ -194,7 +224,18 @@ class YouTubeChunkedDataSource(
         } catch (e: IOException) {
             Log.w(TAG, "Read error at position $currentPosition: ${e.message}. Attempting chunk recovery...")
             openChunkWithRetry(currentPosition)
-            httpDataSource.read(buffer, offset, toRead)
+            val retryToRead = if (currentChunkSize > 0L) {
+                minOf(length.toLong(), currentChunkSize - bytesReadInCurrentChunk).toInt()
+            } else {
+                length
+            }
+            if (retryToRead <= 0) return C.RESULT_END_OF_INPUT
+            val retryBytes = httpDataSource.read(buffer, offset, retryToRead)
+            if (retryBytes > 0) {
+                bytesReadInCurrentChunk += retryBytes
+                currentPosition += retryBytes
+            }
+            retryBytes
         }
     }
 
@@ -218,7 +259,7 @@ class YouTubeChunkedDataSource(
 @OptIn(UnstableApi::class)
 class YouTubeChunkedDataSourceFactory(
     private val httpDataSourceFactory: HttpDataSource.Factory,
-    private val chunkSize: Long = 1_500_000L
+    private val chunkSize: Long = 512 * 1024L
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource {
         return YouTubeChunkedDataSource(httpDataSourceFactory.createDataSource(), chunkSize)

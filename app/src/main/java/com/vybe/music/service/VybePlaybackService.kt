@@ -17,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -33,6 +34,7 @@ import com.vybe.music.model.AudioQuality
 import com.vybe.music.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -48,6 +50,7 @@ class VybePlaybackService : MediaSessionService() {
 
     private var lastErrorTrackId: String? = null
     private var errorRetryCount = 0
+    private var bufferingWatchdogJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -72,9 +75,14 @@ class VybePlaybackService : MediaSessionService() {
 
             // ── Persistent 250MB SimpleCache with customCacheKey = track.id ──
             val mediaCache = VybeMediaCache.getInstance(this)
+            val cacheDataSinkFactory = CacheDataSink.Factory()
+                .setCache(mediaCache)
+                .setFragmentSize(512 * 1024L)
+
             val cacheDataSourceFactory = CacheDataSource.Factory()
                 .setCache(mediaCache)
                 .setUpstreamDataSourceFactory(upstreamDataSourceFactory)
+                .setCacheWriteDataSinkFactory(cacheDataSinkFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
             val defaultMediaSourceFactory = DefaultMediaSourceFactory(this)
@@ -121,6 +129,7 @@ class VybePlaybackService : MediaSessionService() {
 
             exoPlayer.addListener(object : Player.Listener {
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    bufferingWatchdogJob?.cancel()
                     exoPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f)
                     lastErrorTrackId = null
                     errorRetryCount = 0
@@ -212,13 +221,68 @@ class VybePlaybackService : MediaSessionService() {
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     when (playbackState) {
-                        Player.STATE_BUFFERING -> Log.d(TAG, "ExoPlayer: Buffering stream...")
+                        Player.STATE_BUFFERING -> {
+                            Log.d(TAG, "ExoPlayer: Buffering stream...")
+                            bufferingWatchdogJob?.cancel()
+                            if (exoPlayer.playWhenReady) {
+                                bufferingWatchdogJob = serviceScope.launch(Dispatchers.Main) {
+                                    delay(8000L)
+                                    if (exoPlayer.playbackState == Player.STATE_BUFFERING && exoPlayer.playWhenReady) {
+                                        val currentItem = exoPlayer.currentMediaItem
+                                        val trackId = currentItem?.mediaId ?: return@launch
+                                        val resumePos = maxOf(0L, exoPlayer.currentPosition)
+                                        Log.e(
+                                            "VybeAudio",
+                                            "Stream stalled in STATE_BUFFERING for >8s on track '${currentItem.mediaMetadata.title}' (id=$trackId, pos=${resumePos}ms). Triggering fallback..."
+                                        )
+
+                                        val targetUrl = withContext(Dispatchers.IO) {
+                                            val fallback = YouTubeAudioExtractor.getNextFallbackStream(trackId)
+                                            fallback?.url ?: run {
+                                                YouTubeAudioExtractor.invalidateStream(trackId)
+                                                val dummy = Track(
+                                                    id = trackId,
+                                                    title = currentItem.mediaMetadata.title?.toString() ?: "",
+                                                    artist = currentItem.mediaMetadata.artist?.toString() ?: "",
+                                                    album = currentItem.mediaMetadata.albumTitle?.toString() ?: "",
+                                                    durationMs = 0L,
+                                                    artworkUrl = currentItem.mediaMetadata.artworkUri?.toString() ?: ""
+                                                )
+                                                YouTubeAudioExtractor.extractAudioStream(dummy, AudioQuality.MAX, forceRefresh = true)
+                                            }
+                                        }
+
+                                        if (!targetUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(targetUrl)) {
+                                            val newMediaItem = currentItem.buildUpon()
+                                                .setUri(targetUrl)
+                                                .setCustomCacheKey(trackId)
+                                                .build()
+                                            val curIndex = exoPlayer.currentMediaItemIndex
+                                            exoPlayer.replaceMediaItem(curIndex, newMediaItem)
+                                            exoPlayer.seekTo(curIndex, resumePos)
+                                            exoPlayer.prepare()
+                                            exoPlayer.playWhenReady = true
+                                            exoPlayer.volume = 1f
+                                            exoPlayer.play()
+                                            Log.i("VybeAudio", "Successfully resumed playback via fallback stream for '$trackId'")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Player.STATE_READY -> {
+                            bufferingWatchdogJob?.cancel()
                             exoPlayer.volume = 1f
                             Log.d(TAG, "ExoPlayer: Stream ready, playing=${exoPlayer.isPlaying}, items=${exoPlayer.mediaItemCount}")
                         }
-                        Player.STATE_ENDED -> Log.d(TAG, "ExoPlayer: Playback ended")
-                        Player.STATE_IDLE -> Log.d(TAG, "ExoPlayer: Idle")
+                        Player.STATE_ENDED -> {
+                            bufferingWatchdogJob?.cancel()
+                            Log.d(TAG, "ExoPlayer: Playback ended")
+                        }
+                        Player.STATE_IDLE -> {
+                            bufferingWatchdogJob?.cancel()
+                            Log.d(TAG, "ExoPlayer: Idle")
+                        }
                     }
                 }
             })
@@ -295,6 +359,8 @@ class VybePlaybackService : MediaSessionService() {
             instance = null
         }
         try {
+            bufferingWatchdogJob?.cancel()
+            bufferingWatchdogJob = null
             VybeAudioEffectsManager.release(this)
             serviceScope.cancel()
             mediaSession?.run {

@@ -47,6 +47,7 @@ import com.vybe.music.data.UserSessionManager
 import com.vybe.music.data.audio.VideoCandidate
 import com.vybe.music.data.audio.VideoQualityStream
 import com.vybe.music.data.audio.VideoStreamResult
+import com.vybe.music.data.audio.VybeMediaCache
 import com.vybe.music.data.audio.YouTubeAudioExtractor
 import com.vybe.music.data.audio.YouTubeVideoExtractor
 import com.vybe.music.data.repository.ArtistRepository
@@ -597,18 +598,28 @@ class PlayerViewModel @JvmOverloads constructor(
             .build()
 
         // STRICTLY reject preview URLs! Never pass audio-ssl.itunes.apple.com to ExoPlayer
-        val uriString = if (track.mediaUri.isNotBlank() && !YouTubeAudioExtractor.isPreviewUrl(track.mediaUri)) {
+        val hasRealMediaUri = track.mediaUri.isNotBlank() &&
+            !YouTubeAudioExtractor.isPreviewUrl(track.mediaUri) &&
+            !track.mediaUri.startsWith("vybe://")
+
+        val uriString = if (hasRealMediaUri) {
             track.mediaUri
         } else {
             "vybe://unresolved/${track.id}"
         }
 
-        return MediaItem.Builder()
+        val builder = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(uriString)
-            .setCustomCacheKey(track.id)
             .setMediaMetadata(metadata)
-            .build()
+
+        // Only attach customCacheKey when we have a valid, playable stream URI
+        // Attaching it to dummy vybe:// URIs causes SimpleCache to read corrupt partial spans!
+        if (hasRealMediaUri && !track.isLocal && !uriString.startsWith("file:") && !uriString.startsWith("content:")) {
+            builder.setCustomCacheKey(track.id)
+        }
+
+        return builder.build()
     }
 
     private fun setupPlayerListener(controller: MediaController) {
@@ -830,7 +841,9 @@ class PlayerViewModel @JvmOverloads constructor(
                         playJob?.cancel()
                         playJob = viewModelScope.launch {
                             try {
-                                if (current.mediaUri.isBlank() || YouTubeAudioExtractor.isPreviewUrl(current.mediaUri)) {
+                                val isFullyCached = VybeMediaCache.isTrackFullyCached(getApplication(), current.id)
+                                val hasValidUrl = current.mediaUri.isNotBlank() && !YouTubeAudioExtractor.isPreviewUrl(current.mediaUri) && (YouTubeAudioExtractor.getCachedStreamUrl(current.id) != null || isFullyCached)
+                                if (!hasValidUrl) {
                                     _isBuffering.value = true
                                 }
                                 val fullAudioUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value)
@@ -1519,7 +1532,9 @@ class PlayerViewModel @JvmOverloads constructor(
         }
 
         val isOffline = current.isLocal || current.mediaUri.startsWith("file:") || current.mediaUri.startsWith("content:") || offlineDownloadManager.isTrackDownloaded(current.id)
-        val needsResolution = !isOffline && (current.mediaUri.isBlank() || YouTubeAudioExtractor.isPreviewUrl(current.mediaUri))
+        val isFullyCached = !isOffline && VybeMediaCache.isTrackFullyCached(getApplication(), current.id)
+        val hasValidUrl = !isOffline && current.mediaUri.isNotBlank() && !YouTubeAudioExtractor.isPreviewUrl(current.mediaUri) && (YouTubeAudioExtractor.getCachedStreamUrl(current.id) != null || isFullyCached)
+        val needsResolution = !isOffline && !hasValidUrl
 
         if (needsResolution) {
             _isBuffering.value = true
