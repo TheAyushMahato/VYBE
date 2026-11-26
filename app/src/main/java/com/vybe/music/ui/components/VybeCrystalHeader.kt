@@ -59,26 +59,13 @@ fun VybeCrystalHeader(
     modifier: Modifier = Modifier
 ) {
     val headerShape = remember { RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) }
-    val glassRimStroke = remember {
-        BorderStroke(
-            0.9.dp,
-            Brush.verticalGradient(
-                listOf(
-                    Color.Transparent,
-                    Color.White.copy(alpha = 0.05f),
-                    Color.White.copy(alpha = 0.18f)
-                )
-            )
-        )
-    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .zIndex(10f)
             .clip(headerShape)
-            .background(Color.Black.copy(alpha = 0.28f), headerShape)
-            .border(glassRimStroke, headerShape)
+            .background(Color.Black, headerShape)
     ) {
         Row(
             modifier = Modifier

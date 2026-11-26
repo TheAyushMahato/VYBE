@@ -141,11 +141,13 @@ class YouTubeChunkedDataSource(
         bytesReadInCurrentChunk = 0L
 
         val cleanUriString = uriString.replace(Regex("[&?]range=\\d+-\\d+"), "")
-        val chunkUri = Uri.parse(cleanUriString)
+        val delimiter = if (cleanUriString.contains("?")) "&" else "?"
+        val chunkUriString = "$cleanUriString${delimiter}range=$start-$end"
+        val chunkUri = Uri.parse(chunkUriString)
 
         val chunkDataSpec = currentDataSpec!!.buildUpon()
             .setUri(chunkUri)
-            .setPosition(start)
+            .setPosition(0L)
             .setLength(chunkLen)
             .build()
 
@@ -198,9 +200,8 @@ class YouTubeChunkedDataSource(
                 currentPosition += bytesRead
                 bytesRead
             } else if (bytesRead == C.RESULT_END_OF_INPUT) {
-                if (streamClen != C.LENGTH_UNSET.toLong() && currentPosition >= streamClen) {
-                    C.RESULT_END_OF_INPUT
-                } else if (totalLength != C.LENGTH_UNSET.toLong() && currentPosition - currentDataSpec!!.position >= totalLength) {
+                val isGoogleVideo = currentDataSpec?.uri?.toString()?.contains("googlevideo.com") == true
+                if (!isGoogleVideo || (streamClen != C.LENGTH_UNSET.toLong() && currentPosition >= streamClen) || (totalLength != C.LENGTH_UNSET.toLong() && currentPosition - currentDataSpec!!.position >= totalLength)) {
                     C.RESULT_END_OF_INPUT
                 } else {
                     // Open next chunk cleanly
@@ -222,6 +223,8 @@ class YouTubeChunkedDataSource(
                 bytesRead
             }
         } catch (e: IOException) {
+            val isGoogleVideo = currentDataSpec?.uri?.toString()?.contains("googlevideo.com") == true
+            if (!isGoogleVideo) throw e
             Log.w(TAG, "Read error at position $currentPosition: ${e.message}. Attempting chunk recovery...")
             openChunkWithRetry(currentPosition)
             val retryToRead = if (currentChunkSize > 0L) {

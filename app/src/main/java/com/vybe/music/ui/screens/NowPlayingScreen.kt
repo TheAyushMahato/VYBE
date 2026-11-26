@@ -405,9 +405,28 @@ fun NowPlayingScreen(
     val currentFraction = if (totalDurMs > 0) (currentDisplayMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f) else 0f
     val remainingMs = (totalDurMs - currentDisplayMs).coerceAtLeast(0L)
 
-    // ── High-res artwork URL ────────────────────────────────────────────────
-    val highResArtworkUrl = remember(track.artworkUrl) {
-        com.vybe.music.utils.TrackUtils.upgradeArtworkUrl(track.artworkUrl)
+    // ── High-res artwork URL with reactive repair & hqdefault fallback ─────────
+    val repairedUrl = com.vybe.music.data.ArtworkRepairManager.repairedUrls[track.id]
+        ?: com.vybe.music.data.ArtworkRepairManager.repairedUrls[com.vybe.music.data.ArtworkRepairManager.normalizeKey(track.title, track.artist)]
+
+    val cachedVid = remember(track.id) {
+        com.vybe.music.data.audio.YouTubeAudioExtractor.getCachedVideoId(track.id)
+            ?: if (track.id.length == 11 && track.id.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) track.id else null
+    }
+
+    val hqDefaultFallback = if (!cachedVid.isNullOrBlank()) "https://i.ytimg.com/vi/$cachedVid/hqdefault.jpg" else null
+
+    val highResArtworkUrl = remember(track.artworkUrl, repairedUrl, hqDefaultFallback) {
+        when {
+            !repairedUrl.isNullOrBlank() -> com.vybe.music.utils.TrackUtils.upgradeArtworkUrl(repairedUrl)
+            track.artworkUrl.isNotBlank() -> com.vybe.music.utils.TrackUtils.upgradeArtworkUrl(track.artworkUrl)
+            !hqDefaultFallback.isNullOrBlank() -> hqDefaultFallback
+            else -> ""
+        }
+    }
+
+    LaunchedEffect(track.id) {
+        com.vybe.music.data.ArtworkRepairManager.repairIfNeeded(context, track)
     }
 
     // ── Root container: opaque #060608 base layer ─────────────────────────────

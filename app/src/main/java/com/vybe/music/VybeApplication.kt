@@ -47,7 +47,11 @@ class VybeApplication : Application(), ImageLoaderFactory {
                 } else {
                     response?.close()
                     val urlString = original.url.toString()
+                    val videoId = Regex("/vi/([a-zA-Z0-9_-]{11})/").find(urlString)?.groupValues?.get(1)
                     val fallbackUrl = when {
+                        !videoId.isNullOrBlank() && !urlString.contains("hqdefault.jpg") -> {
+                            "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                        }
                         urlString.contains("maxresdefault.jpg") -> {
                             urlString.replace("maxresdefault.jpg", "hqdefault.jpg")
                         }

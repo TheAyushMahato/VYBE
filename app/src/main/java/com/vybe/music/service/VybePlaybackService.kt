@@ -196,9 +196,11 @@ class VybePlaybackService : MediaSessionService() {
                                     val freshUrl = YouTubeAudioExtractor.extractAudioStream(dummyTrack, AudioQuality.MAX, forceRefresh = true)
                                     if (!freshUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(freshUrl)) {
                                         withContext(Dispatchers.Main) {
+                                            val itag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
+                                            val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(trackId, itag)
                                             val newMediaItem = currentItem.buildUpon()
                                                 .setUri(freshUrl)
-                                                .setCustomCacheKey(trackId)
+                                                .setCustomCacheKey(cacheKey)
                                                 .build()
                                             val curIndex = exoPlayer.currentMediaItemIndex
                                             exoPlayer.replaceMediaItem(curIndex, newMediaItem)
@@ -236,9 +238,13 @@ class VybePlaybackService : MediaSessionService() {
                                             "Stream stalled in STATE_BUFFERING for >8s on track '${currentItem.mediaMetadata.title}' (id=$trackId, pos=${resumePos}ms). Triggering fallback..."
                                         )
 
+                                        var fallbackItag = -1
                                         val targetUrl = withContext(Dispatchers.IO) {
                                             val fallback = YouTubeAudioExtractor.getNextFallbackStream(trackId)
-                                            fallback?.url ?: run {
+                                            if (fallback != null) {
+                                                fallbackItag = fallback.itag
+                                                fallback.url
+                                            } else {
                                                 YouTubeAudioExtractor.invalidateStream(trackId)
                                                 val dummy = Track(
                                                     id = trackId,
@@ -248,14 +254,17 @@ class VybePlaybackService : MediaSessionService() {
                                                     durationMs = 0L,
                                                     artworkUrl = currentItem.mediaMetadata.artworkUri?.toString() ?: ""
                                                 )
-                                                YouTubeAudioExtractor.extractAudioStream(dummy, AudioQuality.MAX, forceRefresh = true)
+                                                val url = YouTubeAudioExtractor.extractAudioStream(dummy, AudioQuality.MAX, forceRefresh = true)
+                                                fallbackItag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
+                                                url
                                             }
                                         }
 
                                         if (!targetUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(targetUrl)) {
+                                            val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(trackId, fallbackItag)
                                             val newMediaItem = currentItem.buildUpon()
                                                 .setUri(targetUrl)
-                                                .setCustomCacheKey(trackId)
+                                                .setCustomCacheKey(cacheKey)
                                                 .build()
                                             val curIndex = exoPlayer.currentMediaItemIndex
                                             exoPlayer.replaceMediaItem(curIndex, newMediaItem)

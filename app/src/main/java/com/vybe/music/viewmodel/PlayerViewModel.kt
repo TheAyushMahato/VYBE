@@ -627,7 +627,9 @@ class PlayerViewModel @JvmOverloads constructor(
         // Only attach customCacheKey when we have a valid, playable stream URI
         // Attaching it to dummy vybe:// URIs causes SimpleCache to read corrupt partial spans!
         if (hasRealMediaUri && !track.isLocal && !uriString.startsWith("file:") && !uriString.startsWith("content:")) {
-            builder.setCustomCacheKey(track.id)
+            val itag = YouTubeAudioExtractor.getCachedTrackItag(track.id)
+            val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(track.id, itag)
+            builder.setCustomCacheKey(cacheKey)
         }
 
         return builder.build()

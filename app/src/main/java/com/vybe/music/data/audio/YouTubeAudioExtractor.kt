@@ -282,6 +282,17 @@ object YouTubeAudioExtractor {
 
     fun getCachedTrackFormat(trackId: String): AudioTrackFormatInfo? = formatInfoCache[trackId]
 
+    fun getCachedTrackItag(trackId: String): Int {
+        val candidates = trackCandidatesMap[trackId]
+        val currentIdx = currentCandidateIndexMap[trackId] ?: 0
+        return candidates?.getOrNull(currentIdx)?.itag ?: 140
+    }
+
+    fun getCacheKeyForTrack(trackId: String, itag: Int = -1): String {
+        val effItag = if (itag > 0) itag else getCachedTrackItag(trackId)
+        return "${trackId}_itag_$effItag"
+    }
+
     fun getNextFallbackStream(trackId: String, failedHttpCode: Int = -1): StreamCandidate? {
         val candidates = trackCandidatesMap[trackId] ?: return null
         val currentIdx = currentCandidateIndexMap[trackId] ?: 0
@@ -296,6 +307,11 @@ object YouTubeAudioExtractor {
             while (nextIdx < candidates.size && candidates[nextIdx].source == "YOUTUBE") {
                 nextIdx++
             }
+        }
+
+        // Never downgrade to low-bitrate streams (itag 139, 249, < 96 kbps)
+        while (nextIdx < candidates.size && (candidates[nextIdx].itag == 139 || candidates[nextIdx].itag == 249 || candidates[nextIdx].bitrate < 96)) {
+            nextIdx++
         }
 
         if (nextIdx < candidates.size) {
@@ -342,34 +358,10 @@ object YouTubeAudioExtractor {
 
         val candidatesList = mutableListOf<StreamCandidate>()
 
-        // 1. YouTube InnerTube Adaptive Audio Streams (Opus 48kHz itag 251 / AAC itag 140/141)
-        // Strictly prioritized first for clean studio quality, exact song match, and zero digital clipping
-        try {
-            val ytStreams = extractAllYouTubeAdaptiveStreams(track, quality)
-            for (yt in ytStreams) {
-                val eff = if (yt.averageBitrate > 0) yt.averageBitrate else yt.bitrate
-                val kbps = (eff / 1000).coerceAtLeast(32)
-                val codec = if (yt.isOpus) "Opus" else "AAC"
-                val rateStr = if (yt.sampleRate % 1000 == 0) "${yt.sampleRate / 1000} kHz" else "%.1f kHz".format(yt.sampleRate / 1000.0)
-                candidatesList.add(
-                    StreamCandidate(
-                        url = yt.url,
-                        itag = yt.itag,
-                        mimeType = yt.mimeType,
-                        bitrate = kbps,
-                        sampleRate = yt.sampleRate,
-                        source = "YOUTUBE",
-                        label = "$codec • $kbps kbps • $rateStr"
-                    )
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "YouTube adaptive audio extraction error for '${track.title}': ${e.message}")
-        }
-
-        // 2. Direct official studio 320kbps audio extraction with DES stream decryption (fallback only)
+        // 1. Direct official studio 320kbps audio extraction with DES stream decryption (High-Fi 320kbps Studio Master)
+        // Strictly prioritized first for clean studio quality, instant seeking, and zero 403 buffer stalls
         val isExplicitYouTubeVideo = track.album.startsWith("YouTube") || track.album.contains("Uploaded by")
-        if (candidatesList.isEmpty() && !isExplicitYouTubeVideo) {
+        if (!isExplicitYouTubeVideo) {
             try {
                 val directStream = resolveOfficialStudioStream(track.title, track.artist)
                 if (!directStream.isNullOrBlank()) {
@@ -388,6 +380,33 @@ object YouTubeAudioExtractor {
             } catch (e: Exception) {
                 Log.w(TAG, "Official studio stream extraction failed for '${track.title}': ${e.message}")
             }
+        }
+
+        // 2. YouTube Streams (for explicit YouTube videos or tracks not available in studio master)
+        try {
+            val ytStreams = extractAllYouTubeAdaptiveStreams(track, quality)
+            for (yt in ytStreams) {
+                // Strictly exclude low-bitrate streams (< 96 kbps) so we NEVER downgrade to 53kbps
+                val eff = if (yt.averageBitrate > 0) yt.averageBitrate else yt.bitrate
+                val kbps = (eff / 1000).coerceAtLeast(32)
+                if (yt.itag == 139 || yt.itag == 249 || kbps < 96) continue
+
+                val codec = if (yt.isOpus) "Opus" else "AAC"
+                val rateStr = if (yt.sampleRate % 1000 == 0) "${yt.sampleRate / 1000} kHz" else "%.1f kHz".format(yt.sampleRate / 1000.0)
+                candidatesList.add(
+                    StreamCandidate(
+                        url = yt.url,
+                        itag = yt.itag,
+                        mimeType = yt.mimeType,
+                        bitrate = kbps,
+                        sampleRate = yt.sampleRate,
+                        source = "YOUTUBE",
+                        label = "$codec • $kbps kbps • $rateStr"
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "YouTube adaptive audio extraction error for '${track.title}': ${e.message}")
         }
 
         // 3. Fall back to existing track mediaUri ONLY if it is a genuine full-length stream, NEVER a 30s preview
@@ -665,21 +684,18 @@ object YouTubeAudioExtractor {
 
         if (audioCandidates.isEmpty()) return emptyList()
 
-        // Sort audio streams prioritizing stable, pristine adaptive audio (251 Opus / 141 & 140 M4A/AAC > low-bitrate / muxed)
+        // Sort audio streams prioritizing stable, pristine full-length streams (141 M4A/AAC > Format 18 progressive MP4 > 140/251 adaptive)
         return when (quality) {
             AudioQuality.MAX, AudioQuality.HIGH -> {
                 audioCandidates.sortedWith(
                     compareByDescending<AdaptiveAudioStream> { stream ->
                         val effBitrate = if (stream.averageBitrate > 0) stream.averageBitrate else stream.bitrate
                         when (stream.itag) {
-                            141 -> 130_000_000 + effBitrate // Top: M4A/AAC 256kbps (unthrottled, pristine hardware-decoded)
-                            140 -> 120_000_000 + effBitrate // High: M4A/AAC 128kbps (unthrottled, fast hardware-decoded)
+                            141 -> 130_000_000 + effBitrate // Top: M4A/AAC 256-320kbps
+                            18 -> 125_000_000 + effBitrate  // Format 18: Progressive MP4 (no 1MB cutoff, continuous play)
+                            140 -> 120_000_000 + effBitrate // M4A/AAC 128kbps
                             251 -> 100_000_000 + effBitrate // Opus adaptive audio (~160kbps)
                             250 -> 40_000_000 + effBitrate
-                            249 -> 20_000_000 + effBitrate
-                            139 -> 10_000_000 + effBitrate
-                            774 -> 5_000_000 + effBitrate
-                            18 -> -10_000_000 + effBitrate  // Last resort muxed 96kbps 360p video
                             else -> effBitrate
                         }
                     }
