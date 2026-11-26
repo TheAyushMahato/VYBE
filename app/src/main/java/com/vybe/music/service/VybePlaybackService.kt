@@ -3,41 +3,61 @@ package com.vybe.music.service
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.vybe.music.data.audio.VybeAudioEffectsManager
+import com.vybe.music.data.audio.VybeMediaCache
 import com.vybe.music.data.audio.YouTubeAudioExtractor
 import com.vybe.music.data.audio.YouTubeChunkedDataSourceFactory
+import com.vybe.music.model.AudioQuality
+import com.vybe.music.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @UnstableApi
 class VybePlaybackService : MediaSessionService() {
 
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var lastErrorTrackId: String? = null
+    private var errorRetryCount = 0
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         try {
             createNotificationChannel()
 
             val httpDataSourceFactory = DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setUserAgent(com.vybe.music.data.audio.YouTubeAudioExtractor.YOUTUBE_STREAM_USER_AGENT)
+                .setUserAgent(YouTubeAudioExtractor.YOUTUBE_STREAM_USER_AGENT)
                 .setDefaultRequestProperties(
                     mapOf(
                         "Accept" to "*/*",
@@ -50,10 +70,17 @@ class VybePlaybackService : MediaSessionService() {
             val chunkedHttpFactory = YouTubeChunkedDataSourceFactory(httpDataSourceFactory)
             val upstreamDataSourceFactory = DefaultDataSource.Factory(this, chunkedHttpFactory)
 
-            val defaultMediaSourceFactory = DefaultMediaSourceFactory(this)
-                .setDataSourceFactory(upstreamDataSourceFactory)
+            // ── Persistent 250MB SimpleCache with customCacheKey = track.id ──
+            val mediaCache = VybeMediaCache.getInstance(this)
+            val cacheDataSourceFactory = CacheDataSource.Factory()
+                .setCache(mediaCache)
+                .setUpstreamDataSourceFactory(upstreamDataSourceFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-            val audioAttributes = AudioAttributes.Builder()
+            val defaultMediaSourceFactory = DefaultMediaSourceFactory(this)
+                .setDataSourceFactory(cacheDataSourceFactory)
+
+            val musicAudioAttributes = AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .setUsage(C.USAGE_MEDIA)
                 .build()
@@ -62,12 +89,13 @@ class VybePlaybackService : MediaSessionService() {
                 setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             }
 
+            // ── Fast-Start LoadControl (600ms initial buffer, 1200ms rebuffer) ──
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    15_000,
-                    50_000,
-                    500,
-                    1_000
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 50_000,
+                    /* bufferForPlaybackMs = */ 600,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_200
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
@@ -76,45 +104,121 @@ class VybePlaybackService : MediaSessionService() {
                 .setMediaSourceFactory(defaultMediaSourceFactory)
                 .setLoadControl(loadControl)
                 .setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                .setAudioAttributes(audioAttributes, true)
+                .setAudioAttributes(musicAudioAttributes, /* handleAudioFocus = */ true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
 
-            // Explicitly ensure the main music audio player volume is unmuted (1.0f)
+            // Disable silence skipping so vocals & beats never sound choppy or metallic
+            exoPlayer.skipSilenceEnabled = false
             exoPlayer.volume = 1f
 
+            // Initialize safe in-app studio audio equalizer & system audio effect bridge
+            val audioSessionId = exoPlayer.audioSessionId
+            if (audioSessionId > 0) {
+                VybeAudioEffectsManager.init(this, audioSessionId)
+            }
+
             exoPlayer.addListener(object : Player.Listener {
-                override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                    // Strictly safeguard normal playback speed and pitch (never stuck above 1.0x)
-                    exoPlayer.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f, 1.0f)
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    exoPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+                    lastErrorTrackId = null
+                    errorRetryCount = 0
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (playWhenReady) {
                         exoPlayer.volume = 1f
-                        exoPlayer.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f, 1.0f)
+                        exoPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+                    }
+                }
+
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (audioSessionId > 0) {
+                        VybeAudioEffectsManager.applyEffects(this@VybePlaybackService, audioSessionId)
                     }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    val httpCode = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode ?: -1
+                    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: -1
+                    val isRecoverable = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        httpCode == 403 || httpCode == 410 || httpCode == 404 || httpCode == 503
+
                     Log.e(
-                        "VYBE_PLAYER",
+                        TAG,
                         "ExoPlayer playback error [${error.errorCodeName} / code ${error.errorCode} / httpCode $httpCode]: ${error.message}",
                         error
                     )
+
+                    val currentItem = exoPlayer.currentMediaItem
+                    val trackId = currentItem?.mediaId ?: return
+                    val resumePos = maxOf(0L, exoPlayer.currentPosition)
+
+                    // ── Automatic Stream Drop / 403 Recovery (Never Silently Quit) ──
+                    if (isRecoverable) {
+                        if (trackId != lastErrorTrackId) {
+                            lastErrorTrackId = trackId
+                            errorRetryCount = 0
+                        }
+
+                        if (errorRetryCount < 2) {
+                            errorRetryCount++
+                            Log.i(TAG, "Stream drop / 403 recovery attempt $errorRetryCount for '$trackId' at ${resumePos}ms...")
+
+                            // Invalidate stale stream URL in cache
+                            YouTubeAudioExtractor.invalidateStream(trackId)
+
+                            serviceScope.launch {
+                                delay(errorRetryCount * 300L)
+                                try {
+                                    val dummyTrack = Track(
+                                        id = trackId,
+                                        title = currentItem.mediaMetadata.title?.toString() ?: "",
+                                        artist = currentItem.mediaMetadata.artist?.toString() ?: "",
+                                        album = currentItem.mediaMetadata.albumTitle?.toString() ?: "",
+                                        durationMs = 0L,
+                                        artworkUrl = currentItem.mediaMetadata.artworkUri?.toString() ?: ""
+                                    )
+                                    val freshUrl = YouTubeAudioExtractor.extractAudioStream(dummyTrack, AudioQuality.MAX, forceRefresh = true)
+                                    if (!freshUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(freshUrl)) {
+                                        withContext(Dispatchers.Main) {
+                                            val newMediaItem = currentItem.buildUpon()
+                                                .setUri(freshUrl)
+                                                .setCustomCacheKey(trackId)
+                                                .build()
+                                            val curIndex = exoPlayer.currentMediaItemIndex
+                                            exoPlayer.replaceMediaItem(curIndex, newMediaItem)
+                                            exoPlayer.seekTo(curIndex, resumePos)
+                                            exoPlayer.prepare()
+                                            exoPlayer.playWhenReady = true
+                                            exoPlayer.volume = 1f
+                                            exoPlayer.play()
+                                            Log.i(TAG, "Successfully resumed playback after stream recovery for '$trackId'")
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "Failed stream recovery: ${e.message}", e)
+                                }
+                            }
+                            return
+                        }
+                    }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     when (playbackState) {
-                        Player.STATE_BUFFERING -> Log.d("VYBE_PLAYER", "ExoPlayer: Buffering stream...")
+                        Player.STATE_BUFFERING -> Log.d(TAG, "ExoPlayer: Buffering stream...")
                         Player.STATE_READY -> {
                             exoPlayer.volume = 1f
-                            Log.d("VYBE_PLAYER", "ExoPlayer: Stream ready, playing=${exoPlayer.isPlaying}, items=${exoPlayer.mediaItemCount}")
+                            Log.d(TAG, "ExoPlayer: Stream ready, playing=${exoPlayer.isPlaying}, items=${exoPlayer.mediaItemCount}")
                         }
-                        Player.STATE_ENDED -> Log.d("VYBE_PLAYER", "ExoPlayer: Playback ended")
-                        Player.STATE_IDLE -> Log.d("VYBE_PLAYER", "ExoPlayer: Idle")
+                        Player.STATE_ENDED -> Log.d(TAG, "ExoPlayer: Playback ended")
+                        Player.STATE_IDLE -> Log.d(TAG, "ExoPlayer: Idle")
                     }
                 }
             })
@@ -165,7 +269,7 @@ class VybePlaybackService : MediaSessionService() {
             }
 
             mediaSession = sessionBuilder.build()
-            Log.d(TAG, "VybePlaybackService initialized with Media3 ExoPlayer & HTTP cross-protocol redirects")
+            Log.d(TAG, "VybePlaybackService initialized with Media3 ExoPlayer, SimpleCache & AudioEffectsManager")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize VybePlaybackService: ${e.message}", e)
         }
@@ -187,7 +291,12 @@ class VybePlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (instance == this) {
+            instance = null
+        }
         try {
+            VybeAudioEffectsManager.release(this)
+            serviceScope.cancel()
             mediaSession?.run {
                 player.release()
                 release()
@@ -222,5 +331,19 @@ class VybePlaybackService : MediaSessionService() {
     companion object {
         private const val TAG = "VybePlaybackService"
         const val CHANNEL_ID = "vybe_playback_channel"
+
+        @Volatile
+        private var instance: VybePlaybackService? = null
+
+        fun getAudioSessionId(): Int {
+            return instance?.player?.audioSessionId ?: 0
+        }
+
+        fun applyAudioEffects(context: Context) {
+            val sessionId = getAudioSessionId()
+            if (sessionId > 0) {
+                VybeAudioEffectsManager.applyEffects(context, sessionId)
+            }
+        }
     }
 }

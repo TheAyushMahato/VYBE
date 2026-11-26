@@ -1,15 +1,31 @@
 package com.vybe.music
 
 import android.app.Application
+import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.google.firebase.analytics.FirebaseAnalytics
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class VybeApplication : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            val analytics = FirebaseAnalytics.getInstance(this)
+            analytics.setAnalyticsCollectionEnabled(true)
+            analytics.setUserProperty("app_version", BuildConfig.VERSION_NAME)
+            Log.d("VybeApplication", "Firebase Analytics initialized successfully (v${BuildConfig.VERSION_NAME})")
+        } catch (e: Exception) {
+            // Gracefully ignore if google-services.json is missing or Firebase is unavailable
+            Log.w("VybeApplication", "Firebase Analytics initialization skipped: ${e.message}")
+        }
+    }
+
     override fun newImageLoader(): ImageLoader {
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

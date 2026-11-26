@@ -53,7 +53,7 @@ object YouTubeAudioExtractor {
     private val gson = Gson()
     data class CachedStream(val url: String, val expiresAtMillis: Long)
     private val streamUrlCache = ConcurrentHashMap<String, CachedStream>()
-    private const val STREAM_CACHE_TTL_MS = 2 * 60 * 60 * 1000L // 2 hours
+    private const val STREAM_CACHE_TTL_MS = 90 * 60 * 1000L // 90 minutes
     private val audioStreamCache = ConcurrentHashMap<String, String>()
     private val trackVideoIdCache = ConcurrentHashMap<String, String>()
     private val candidateDetailsCache = ConcurrentHashMap<String, Candidate>()
@@ -80,6 +80,20 @@ object YouTubeAudioExtractor {
             if (lowTitle.contains(kw) || lowArtist.contains(kw)) return true
         }
         return false
+    }
+
+    fun invalidateStream(trackId: String) {
+        streamUrlCache.remove(trackId)
+        audioStreamCache.remove(trackId)
+        trackCandidatesMap.remove(trackId)
+        currentCandidateIndexMap.remove(trackId)
+        trackVideoIdCache.remove(trackId)
+    }
+
+    fun getCachedStreamUrl(trackId: String): String? {
+        val now = System.currentTimeMillis()
+        val cached = streamUrlCache[trackId]
+        return if (cached != null && now < cached.expiresAtMillis) cached.url else audioStreamCache[trackId]
     }
 
     fun splitArtists(artist: String): List<String> {
@@ -328,31 +342,8 @@ object YouTubeAudioExtractor {
 
         val candidatesList = mutableListOf<StreamCandidate>()
 
-        // 1. Direct official studio 320kbps audio extraction with DES stream decryption (High-Fi 320kbps Studio Master)
-        // Skip for explicit YouTube video uploads to avoid wrong studio match or slow fallback
-        val isExplicitYouTubeVideo = track.album.startsWith("YouTube") || track.album.contains("Uploaded by")
-        if (!isExplicitYouTubeVideo) {
-            try {
-                val directStream = resolveOfficialStudioStream(track.title, track.artist)
-                if (!directStream.isNullOrBlank()) {
-                    candidatesList.add(
-                        StreamCandidate(
-                            url = directStream,
-                            itag = 141,
-                            mimeType = "audio/mp4",
-                            bitrate = 320,
-                            sampleRate = 44100,
-                            source = "STUDIO_320",
-                            label = "AAC • 320 kbps • 44.1 kHz"
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Official studio stream extraction failed for '${track.title}': ${e.message}")
-            }
-        }
-
-        // 2. YouTube InnerTube Adaptive Audio Streams (Opus 48kHz / AAC 44.1kHz)
+        // 1. YouTube InnerTube Adaptive Audio Streams (Opus 48kHz itag 251 / AAC itag 140/141)
+        // Strictly prioritized first for clean studio quality, exact song match, and zero digital clipping
         try {
             val ytStreams = extractAllYouTubeAdaptiveStreams(track, quality)
             for (yt in ytStreams) {
@@ -374,6 +365,29 @@ object YouTubeAudioExtractor {
             }
         } catch (e: Exception) {
             Log.w(TAG, "YouTube adaptive audio extraction error for '${track.title}': ${e.message}")
+        }
+
+        // 2. Direct official studio 320kbps audio extraction with DES stream decryption (fallback only)
+        val isExplicitYouTubeVideo = track.album.startsWith("YouTube") || track.album.contains("Uploaded by")
+        if (candidatesList.isEmpty() && !isExplicitYouTubeVideo) {
+            try {
+                val directStream = resolveOfficialStudioStream(track.title, track.artist)
+                if (!directStream.isNullOrBlank()) {
+                    candidatesList.add(
+                        StreamCandidate(
+                            url = directStream,
+                            itag = 141,
+                            mimeType = "audio/mp4",
+                            bitrate = 320,
+                            sampleRate = 44100,
+                            source = "STUDIO_320",
+                            label = "AAC • 320 kbps • 44.1 kHz"
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Official studio stream extraction failed for '${track.title}': ${e.message}")
+            }
         }
 
         // 3. Fall back to existing track mediaUri ONLY if it is a genuine full-length stream, NEVER a 30s preview
@@ -651,20 +665,21 @@ object YouTubeAudioExtractor {
 
         if (audioCandidates.isEmpty()) return emptyList()
 
-        // Sort audio streams prioritizing stable, universally hardware-decoded high-bitrate audio (141/140 M4A/AAC > 251 Opus)
+        // Sort audio streams prioritizing stable, pristine adaptive audio (251 Opus / 141 & 140 M4A/AAC > low-bitrate / muxed)
         return when (quality) {
             AudioQuality.MAX, AudioQuality.HIGH -> {
                 audioCandidates.sortedWith(
                     compareByDescending<AdaptiveAudioStream> { stream ->
                         val effBitrate = if (stream.averageBitrate > 0) stream.averageBitrate else stream.bitrate
                         when (stream.itag) {
+                            251 -> 130_000_000 + effBitrate // Pristine 48kHz Opus adaptive audio (~160kbps studio master)
                             141 -> 120_000_000 + effBitrate // Top: M4A/AAC 256kbps (universal hardware-decoded)
                             140 -> 100_000_000 + effBitrate // High: M4A/AAC 128kbps (universal hardware-decoded)
-                            251 -> 80_000_000 + effBitrate  // High: Opus 160kbps (clean webm)
                             250 -> 40_000_000 + effBitrate
                             249 -> 20_000_000 + effBitrate
                             139 -> 10_000_000 + effBitrate
                             774 -> 5_000_000 + effBitrate
+                            18 -> -10_000_000 + effBitrate  // Last resort muxed 96kbps 360p video
                             else -> effBitrate
                         }
                     }

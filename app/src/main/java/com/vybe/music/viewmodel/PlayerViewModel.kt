@@ -600,6 +600,7 @@ class PlayerViewModel @JvmOverloads constructor(
         return MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(uriString)
+            .setCustomCacheKey(track.id)
             .setMediaMetadata(metadata)
             .build()
     }
@@ -862,8 +863,21 @@ class PlayerViewModel @JvmOverloads constructor(
                         }
                     }
 
-                    // Auto-Queue / Continuous Playback: check if we are near the end of the ExoPlayer queue
+                    // Asynchronously pre-resolve next track in queue on Dispatchers.IO
                     val currentIndex = controller.currentMediaItemIndex
+                    val nextIndex = currentIndex + 1
+                    if (nextIndex in _queue.value.indices) {
+                        val nextTrack = _queue.value[nextIndex]
+                        if (!nextTrack.isLocal) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                try {
+                                    YouTubeAudioExtractor.preloadStream(nextTrack, _streamingQuality.value)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+
+                    // Auto-Queue / Continuous Playback: check if we are near the end of the ExoPlayer queue
                     val totalCount = controller.mediaItemCount
                     if (totalCount > 0 && currentIndex >= totalCount - 2) {
                         ensureUpcomingQueue(controller)
@@ -1445,7 +1459,13 @@ class PlayerViewModel @JvmOverloads constructor(
             if (localUri != null) {
                 t.copy(mediaUri = localUri.toString())
             } else {
-                t
+                val cached = YouTubeAudioExtractor.getCachedStreamUrl(t.id)
+                if (cached != null && !YouTubeAudioExtractor.isPreviewUrl(cached)) {
+                    val properDuration = if (t.durationMs > 45000L) t.durationMs else 210000L
+                    t.copy(mediaUri = cached, durationMs = properDuration)
+                } else {
+                    t
+                }
             }
         }
         originalQueue = mappedTracks
@@ -1655,6 +1675,9 @@ class PlayerViewModel @JvmOverloads constructor(
         val current = _currentTrack.value ?: return
         Log.w("VYBE_PLAYER", "Playback error for '${current.title}' [${error.errorCodeName} / code ${error.errorCode} / httpCode $httpCode]. Checking automatic fallback stream...")
 
+        // Invalidate stale stream cache immediately
+        YouTubeAudioExtractor.invalidateStream(current.id)
+
         playJob?.cancel()
         playJob = viewModelScope.launch {
             val fallback = YouTubeAudioExtractor.getNextFallbackStream(current.id, httpCode)
@@ -1682,8 +1705,8 @@ class PlayerViewModel @JvmOverloads constructor(
                 controller.volume = 1f
                 controller.play()
             } else {
-                // If no fallback candidate, perform full stream resolution
-                val fullUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value)
+                // If no fallback candidate, perform fresh stream resolution with forceRefresh = true
+                val fullUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value, forceRefresh = true)
                 if (!isActive || _currentTrack.value?.id != current.id) return@launch
 
                 if (!fullUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(fullUrl)) {

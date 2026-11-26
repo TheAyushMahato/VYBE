@@ -225,7 +225,12 @@ fun AudioPlaybackScreen(
                         isChecked = systemAudioEffects,
                         onCheckedChange = {
                             systemAudioEffects = it
-                            prefs.edit().putBoolean("system_audio_effects", it).apply()
+                            val editor = prefs.edit().putBoolean("system_audio_effects", it)
+                            if (it) {
+                                editor.putBoolean("eq_enabled", false)
+                            }
+                            editor.apply()
+                            com.vybe.music.service.VybePlaybackService.applyAudioEffects(context)
                         },
                         shape = getGroupedCardShape(1, 2)
                     )
@@ -235,7 +240,12 @@ fun AudioPlaybackScreen(
     }
 
     if (showEqSheet) {
-        EqualizerDialog(onDismiss = { showEqSheet = false })
+        EqualizerDialog(
+            onDismiss = {
+                showEqSheet = false
+                systemAudioEffects = prefs.getBoolean("system_audio_effects", false)
+            }
+        )
     }
 }
 
@@ -246,8 +256,20 @@ fun AudioPlaybackScreen(
  */
 @Composable
 fun EqualizerDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("vybe_audio_prefs", Context.MODE_PRIVATE) }
+    var eqEnabled by remember { mutableStateOf(prefs.getBoolean("eq_enabled", false)) }
     val bands = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
-    val bandValues = remember { bands.map { mutableFloatStateOf(0f) } }
+    val bandValues = remember {
+        bands.indices.map { i ->
+            mutableFloatStateOf(prefs.getFloat("eq_band_$i", 0f).coerceIn(-6f, 6f))
+        }
+    }
+
+    fun persistBand(index: Int, value: Float) {
+        prefs.edit().putFloat("eq_band_$index", value).apply()
+        com.vybe.music.service.VybePlaybackService.applyAudioEffects(context)
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Box(
@@ -258,18 +280,48 @@ fun EqualizerDialog(onDismiss: () -> Unit) {
                 .padding(22.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "5-Band Equalizer",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PureWhite
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Custom hardware sound tuning",
-                    fontSize = 12.5.sp,
-                    color = Color(0xFF9E9E9E)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "5-Band Equalizer",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PureWhite
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = if (eqEnabled) "Custom Studio Curve (-6 dB to +6 dB)" else "Disabled (Clean Flat Studio Response)",
+                            fontSize = 12.sp,
+                            color = if (eqEnabled) Color(0xFFB0B0B0) else Color(0xFF757575)
+                        )
+                    }
+
+                    Switch(
+                        checked = eqEnabled,
+                        onCheckedChange = { enabled ->
+                            eqEnabled = enabled
+                            val editor = prefs.edit().putBoolean("eq_enabled", enabled)
+                            if (enabled) {
+                                // Mutual exclusivity: disable system audio effects to prevent double processing
+                                editor.putBoolean("system_audio_effects", false)
+                            }
+                            editor.apply()
+                            com.vybe.music.service.VybePlaybackService.applyAudioEffects(context)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PureWhite,
+                            checkedTrackColor = Color(0xFF333333),
+                            uncheckedThumbColor = Color(0xFF888888),
+                            uncheckedTrackColor = Color(0xFF1A1A1A),
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(18.dp))
 
@@ -282,22 +334,31 @@ fun EqualizerDialog(onDismiss: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(text = bandName, color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             Text(
-                                text = "${if (sliderVal.floatValue >= 0) "+" else ""}${sliderVal.floatValue.toInt()} dB",
-                                color = Color(0xFFB0B0B0),
+                                text = bandName,
+                                color = if (eqEnabled) PureWhite else Color(0xFF666666),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${if (sliderVal.floatValue > 0) "+" else ""}${sliderVal.floatValue.toInt()} dB",
+                                color = if (eqEnabled) Color(0xFFB0B0B0) else Color(0xFF555555),
                                 fontSize = 12.sp
                             )
                         }
                         Slider(
                             value = sliderVal.floatValue,
-                            onValueChange = { sliderVal.floatValue = it },
-                            valueRange = -10f..10f,
-                            steps = 19,
+                            enabled = eqEnabled,
+                            onValueChange = {
+                                sliderVal.floatValue = it
+                                persistBand(i, it)
+                            },
+                            valueRange = -6f..6f,
+                            steps = 11,
                             colors = SliderDefaults.colors(
-                                thumbColor = PureWhite,
-                                activeTrackColor = PureWhite,
-                                inactiveTrackColor = Color(0xFF2E2E32)
+                                thumbColor = if (eqEnabled) PureWhite else Color(0xFF555555),
+                                activeTrackColor = if (eqEnabled) PureWhite else Color(0xFF444444),
+                                inactiveTrackColor = Color(0xFF262626)
                             )
                         )
                     }
@@ -314,7 +375,10 @@ fun EqualizerDialog(onDismiss: () -> Unit) {
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF222222))
                             .bouncyClickable(pressedScale = 0.92f) {
-                                bandValues.forEach { it.floatValue = 0f }
+                                bandValues.forEachIndexed { i, it ->
+                                    it.floatValue = 0f
+                                    persistBand(i, 0f)
+                                }
                             }
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
@@ -330,7 +394,7 @@ fun EqualizerDialog(onDismiss: () -> Unit) {
                             }
                             .padding(horizontal = 20.dp, vertical = 10.dp)
                     ) {
-                        Text(text = "Apply", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(text = "Done", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
