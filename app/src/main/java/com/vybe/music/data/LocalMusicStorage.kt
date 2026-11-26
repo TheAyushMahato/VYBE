@@ -256,6 +256,27 @@ class LocalMusicStorage(
         prefs.edit().putString("custom_playlists", json).apply()
     }
 
+    // ── Synced Playlists ──
+    fun getActiveSyncedPair(): Pair<String, String>? {
+        val a = prefs.getString("active_synced_playlist_a", null)
+        val b = prefs.getString("active_synced_playlist_b", null)
+        return if (!a.isNullOrBlank() && !b.isNullOrBlank()) Pair(a, b) else null
+    }
+
+    fun saveActiveSyncedPair(pair: Pair<String, String>?) {
+        if (pair != null) {
+            prefs.edit()
+                .putString("active_synced_playlist_a", pair.first)
+                .putString("active_synced_playlist_b", pair.second)
+                .apply()
+        } else {
+            prefs.edit()
+                .remove("active_synced_playlist_a")
+                .remove("active_synced_playlist_b")
+                .apply()
+        }
+    }
+
     // ── Playback Stats ──
     fun getPlaybackStats(): PlaybackStats {
         val json = prefs.getString("playback_stats", null) ?: return PlaybackStats()

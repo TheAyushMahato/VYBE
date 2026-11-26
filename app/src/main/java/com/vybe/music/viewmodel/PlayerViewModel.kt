@@ -63,6 +63,7 @@ import com.vybe.music.model.AudioQuality
 import com.vybe.music.ui.components.VybeBannerData
 import com.vybe.music.model.AudioTrackFormatInfo
 import com.vybe.music.model.CustomPlaylist
+import com.vybe.music.model.SyncedPlaylistSession
 import com.vybe.music.model.LyricsResult
 import com.vybe.music.model.LyricsUiState
 import com.vybe.music.model.NavTab
@@ -282,6 +283,9 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private val _customPlaylists = MutableStateFlow<List<CustomPlaylist>>(localMusicStorage.getCustomPlaylists())
     val customPlaylists: StateFlow<List<CustomPlaylist>> = _customPlaylists.asStateFlow()
+
+    private val _syncedPlaylistSession = MutableStateFlow<SyncedPlaylistSession?>(null)
+    val syncedPlaylistSession: StateFlow<SyncedPlaylistSession?> = _syncedPlaylistSession.asStateFlow()
 
     private val _playbackStats = MutableStateFlow<PlaybackStats>(localMusicStorage.getPlaybackStats())
     val playbackStats: StateFlow<PlaybackStats> = _playbackStats.asStateFlow()
@@ -526,6 +530,8 @@ class PlayerViewModel @JvmOverloads constructor(
         if (firebaseSyncManager.currentUser.value != null) {
             syncFromCloud()
         }
+
+        restoreActiveSyncedPair()
 
         if (com.vybe.music.data.repository.LocalAudioRepository.hasAudioPermission(getApplication())) {
             scanLocalAudio()
@@ -2277,6 +2283,9 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     fun deletePlaylist(playlistId: String) {
+        if (_syncedPlaylistSession.value?.playlistAId == playlistId || _syncedPlaylistSession.value?.playlistBId == playlistId) {
+            unsyncPlaylists()
+        }
         val updated = _customPlaylists.value.filter { it.id != playlistId }
         _customPlaylists.value = updated
         localMusicStorage.saveCustomPlaylists(updated)
@@ -2290,12 +2299,134 @@ class PlayerViewModel @JvmOverloads constructor(
         _customPlaylists.value = updated
         localMusicStorage.saveCustomPlaylists(updated)
         scheduleCloudSync()
+        val currentSession = _syncedPlaylistSession.value
+        if (currentSession != null && (currentSession.playlistAId == playlistId || currentSession.playlistBId == playlistId)) {
+            restoreActiveSyncedPair()
+        }
     }
 
     fun updateLikedTracks(tracks: List<Track>) {
         _likedTracks.value = tracks
         localMusicStorage.saveLikedTracks(tracks)
         scheduleCloudSync()
+        val currentSession = _syncedPlaylistSession.value
+        if (currentSession != null && (currentSession.playlistAId == "liked_songs" || currentSession.playlistBId == "liked_songs")) {
+            restoreActiveSyncedPair()
+        }
+    }
+
+    // ── 2-Playlist Sync Engine ──
+
+    fun restoreActiveSyncedPair() {
+        val pair = localMusicStorage.getActiveSyncedPair() ?: run {
+            _syncedPlaylistSession.value = null
+            return
+        }
+        val plA = resolvePlaylistData(pair.first)
+        val plB = resolvePlaylistData(pair.second)
+        if (plA != null && plB != null) {
+            val interleaved = interleaveTracks(plA.third, plB.third)
+            if (interleaved.isNotEmpty()) {
+                _syncedPlaylistSession.value = SyncedPlaylistSession(
+                    playlistAId = pair.first,
+                    playlistBId = pair.second,
+                    playlistAName = plA.first,
+                    playlistBName = plB.first,
+                    playlistAArtwork = plA.second,
+                    playlistBArtwork = plB.second,
+                    combinedTracks = interleaved,
+                    isActive = true
+                )
+            } else {
+                unsyncPlaylists()
+            }
+        } else {
+            unsyncPlaylists()
+        }
+    }
+
+    private fun interleaveTracks(listA: List<Track>, listB: List<Track>): List<Track> {
+        val result = mutableListOf<Track>()
+        val seenIds = mutableSetOf<String>()
+        val maxLen = maxOf(listA.size, listB.size)
+        for (i in 0 until maxLen) {
+            if (i < listA.size) {
+                val trackA = listA[i]
+                if (seenIds.add(trackA.id)) {
+                    result.add(trackA)
+                }
+            }
+            if (i < listB.size) {
+                val trackB = listB[i]
+                if (seenIds.add(trackB.id)) {
+                    result.add(trackB)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun resolvePlaylistData(id: String): Triple<String, String, List<Track>>? {
+        if (id == "liked_songs") {
+            val tracks = _likedTracks.value
+            val context = getApplication<Application>()
+            val coverPrefs = context.getSharedPreferences(
+                UserSessionManager.getUserPrefsName("vybe_playlist_covers", localMusicStorage.userId),
+                Context.MODE_PRIVATE
+            )
+            val customCover = coverPrefs.getString("cover_liked_songs", null).orEmpty()
+            val artwork = if (customCover.isNotBlank()) customCover else tracks.firstOrNull()?.artworkUrl.orEmpty()
+            return Triple("Liked Songs", artwork, tracks)
+        }
+        val custom = _customPlaylists.value.find { it.id == id } ?: return null
+        val context = getApplication<Application>()
+        val coverPrefs = context.getSharedPreferences(
+            UserSessionManager.getUserPrefsName("vybe_playlist_covers", localMusicStorage.userId),
+            Context.MODE_PRIVATE
+        )
+        val customCover = coverPrefs.getString("cover_${custom.id}", null).orEmpty()
+        val artwork = if (customCover.isNotBlank()) customCover else custom.tracks.firstOrNull()?.artworkUrl.orEmpty()
+        return Triple(custom.title, artwork, custom.tracks)
+    }
+
+    fun syncPlaylists(playlistAId: String, playlistBId: String, playImmediately: Boolean = true) {
+        if (playlistAId == playlistBId) return
+        val plA = resolvePlaylistData(playlistAId) ?: return
+        val plB = resolvePlaylistData(playlistBId) ?: return
+
+        val interleaved = interleaveTracks(plA.third, plB.third)
+        if (interleaved.isEmpty()) {
+            showBanner("Selected playlists have no tracks to sync")
+            return
+        }
+
+        val session = SyncedPlaylistSession(
+            playlistAId = playlistAId,
+            playlistBId = playlistBId,
+            playlistAName = plA.first,
+            playlistBName = plB.first,
+            playlistAArtwork = plA.second,
+            playlistBArtwork = plB.second,
+            combinedTracks = interleaved,
+            isActive = true
+        )
+
+        _syncedPlaylistSession.value = session
+        localMusicStorage.saveActiveSyncedPair(Pair(playlistAId, playlistBId))
+        showBanner("Synced: ${plA.first} × ${plB.first}")
+
+        if (playImmediately) {
+            playQueue(interleaved, startIndex = 0)
+        }
+    }
+
+    fun unsyncPlaylists() {
+        val active = _syncedPlaylistSession.value
+        _syncedPlaylistSession.value = null
+        localMusicStorage.saveActiveSyncedPair(null)
+        if (active != null) {
+            showBanner("Unsynced ${active.playlistAName} × ${active.playlistBName}")
+        }
     }
 
     fun downloadAllTracks(tracks: List<Track>, playlistId: String = "playlist_all") {
@@ -2609,6 +2740,7 @@ class PlayerViewModel @JvmOverloads constructor(
             _likedTracks.value = newLiked
             _favoriteTrackIds.value = (localMusicStorage.getFavoriteTrackIds() + newLiked.map { it.id }).toSet()
             _customPlaylists.value = localMusicStorage.getCustomPlaylists()
+            restoreActiveSyncedPair()
             _playbackStats.value = localMusicStorage.getPlaybackStats()
             _recentSearches.value = localMusicStorage.getRecentSearches()
             _searchQuery.value = ""
@@ -2681,6 +2813,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 _likedTracks.value = localMusicStorage.getLikedTracks()
                 _favoriteTrackIds.value = localMusicStorage.getFavoriteTrackIds()
                 _customPlaylists.value = localMusicStorage.getCustomPlaylists()
+            restoreActiveSyncedPair()
                 _playbackStats.value = localMusicStorage.getPlaybackStats()
 
                 localMusicStorage.getSelectedArtists().firstOrNull()?.let {

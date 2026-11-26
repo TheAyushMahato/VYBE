@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -90,6 +92,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SyncAlt
+import com.vybe.music.model.SyncedPlaylistSession
 import com.vybe.music.ui.components.VybeDropdownMenu
 import com.vybe.music.ui.components.VybeDropdownMenuItem
 import com.vybe.music.ui.components.VybeSortDropdownItem
@@ -97,9 +101,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -258,6 +264,14 @@ fun exportPlaylist(
     }
 }
 
+private data class SyncOptionItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val artwork: String,
+    val isLiked: Boolean = false
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
@@ -272,6 +286,9 @@ fun LibraryScreen(
     failedTrackIds: Set<String> = emptySet(),
     activePlaylistDownloads: Map<String, PlaylistDownloadProgress> = emptyMap(),
     localTracks: List<Track> = emptyList(),
+    syncedPlaylistSession: SyncedPlaylistSession? = null,
+    onSyncPlaylists: (String, String) -> Unit = { _, _ -> },
+    onUnsyncPlaylists: () -> Unit = {},
     onScanLocalAudio: () -> Unit = {},
     isRefreshingLibrary: Boolean = false,
     onRefreshLibrary: () -> Unit = {},
@@ -343,6 +360,8 @@ fun LibraryScreen(
     var showRenameDialog by remember { mutableStateOf<CustomPlaylist?>(null) }
     var renamePlaylistText by remember { mutableStateOf("") }
     var showGeneratorDialog by remember { mutableStateOf(false) }
+    var showSyncPicker by remember { mutableStateOf(false) }
+    var syncPickerInitialId by remember { mutableStateOf<String?>(null) }
 
     // Cover picker state for featured and custom playlists
     var targetCoverPlaylistId by remember { mutableStateOf<String?>(null) }
@@ -453,6 +472,10 @@ fun LibraryScreen(
                 onChangeCoverClick = {
                     showCoverDialogForId = "liked_songs" to "Liked Songs"
                 },
+                onSyncPlaylist = {
+                    syncPickerInitialId = "liked_songs"
+                    showSyncPicker = true
+                },
                 onBack = {
                     isViewingLikedSongs = false
                     onDetailStateChanged(false)
@@ -523,6 +546,10 @@ fun LibraryScreen(
                 onDeleteDownloadedPlaylist = { onDeleteDownloadedPlaylist(pl.tracks) },
                 onChangeCoverClick = {
                     showCoverDialogForId = pl.id to pl.title
+                },
+                onSyncPlaylist = {
+                    syncPickerInitialId = pl.id
+                    showSyncPicker = true
                 },
                 onDeletePlaylist = {
                     onDeletePlaylist(pl.id)
@@ -683,7 +710,8 @@ fun LibraryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = "$totalPlaylistsCount Playlists • $totalTracksCount Tracks",
@@ -691,6 +719,39 @@ fun LibraryScreen(
                             fontWeight = FontWeight.Medium,
                             color = Color(0xFF9E9E9E)
                         )
+
+                        // Borderless "Sync" action button in LibraryScreen playlists header (#18181B pill, clean icon + label, zero border)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF18181B))
+                                .vybeSpringClickable(pressedScale = 0.94f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    syncPickerInitialId = null
+                                    showSyncPicker = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SyncAlt,
+                                    contentDescription = "Sync",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Sync",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PureWhite,
+                                    letterSpacing = (-0.2).sp
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -805,6 +866,178 @@ fun LibraryScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // ── 3.5 Active Sync Banner ──
+                if (syncedPlaylistSession != null && syncedPlaylistSession.isActive) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF121214))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Overlapping Dual Artworks
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 62.dp, height = 44.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    // Artwork A
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0xFF222226)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (syncedPlaylistSession.playlistAArtwork.isNotBlank()) {
+                                            AsyncImage(
+                                                model = ImageRequest.Builder(LocalContext.current)
+                                                    .data(syncedPlaylistSession.playlistAArtwork)
+                                                    .crossfade(true)
+                                                    .build(),
+                                                contentDescription = syncedPlaylistSession.playlistAName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SyncAlt,
+                                                contentDescription = null,
+                                                tint = Color(0xFFA0A0A0),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+
+                                    // Artwork B (offset overlapping)
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 20.dp)
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0xFF2E2E34)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (syncedPlaylistSession.playlistBArtwork.isNotBlank()) {
+                                            AsyncImage(
+                                                model = ImageRequest.Builder(LocalContext.current)
+                                                    .data(syncedPlaylistSession.playlistBArtwork)
+                                                    .crossfade(true)
+                                                    .build(),
+                                                contentDescription = syncedPlaylistSession.playlistBName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Favorite,
+                                                contentDescription = null,
+                                                tint = Color(0xFFA0A0A0),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = syncedPlaylistSession.title,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = PureWhite,
+                                            letterSpacing = (-0.3).sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0xFF1E1E24))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "ACTIVE",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF5CCBDE),
+                                                letterSpacing = 0.5.sp
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = syncedPlaylistSession.subtitle,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        color = Color(0xFF9E9E9E),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // 1-tap Play button
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF242424))
+                                            .vybeSpringClickable(pressedScale = 0.88f) {
+                                                if (syncedPlaylistSession.combinedTracks.isNotEmpty()) {
+                                                    onPlayTracks(syncedPlaylistSession.combinedTracks, false)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Play Synced Mix",
+                                            tint = PureWhite,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+
+                                    // 1-tap Unsync button
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1C1C20))
+                                            .vybeSpringClickable(pressedScale = 0.88f) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onUnsyncPlaylists()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Unsync Playlists",
+                                            tint = Color(0xFFC4C4C4),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -984,6 +1217,15 @@ fun LibraryScreen(
                                         expanded = showLikedOptions,
                                         onDismissRequest = { showLikedOptions = false }
                                     ) {
+                                        VybeDropdownMenuItem(
+                                            text = "Sync with another playlist",
+                                            leadingIcon = Icons.Rounded.SyncAlt,
+                                            onClick = {
+                                                showLikedOptions = false
+                                                syncPickerInitialId = "liked_songs"
+                                                showSyncPicker = true
+                                            }
+                                        )
                                         VybeDropdownMenuItem(
                                             text = if (isPinned) "Unpin from Library" else "Pin to Library",
                                             leadingIcon = Icons.Default.PushPin,
@@ -1213,6 +1455,15 @@ fun LibraryScreen(
                                         expanded = showCustomOptions,
                                         onDismissRequest = { showCustomOptions = false }
                                     ) {
+                                        VybeDropdownMenuItem(
+                                            text = "Sync with another playlist",
+                                            leadingIcon = Icons.Rounded.SyncAlt,
+                                            onClick = {
+                                                showCustomOptions = false
+                                                syncPickerInitialId = playlist.id
+                                                showSyncPicker = true
+                                            }
+                                        )
                                         VybeDropdownMenuItem(
                                             text = if (isPinned) "Unpin from Library" else "Pin to Library",
                                             leadingIcon = Icons.Default.PushPin,
@@ -1538,6 +1789,293 @@ fun LibraryScreen(
                     exportPlaylist(context, title, tracks, isM3u, shareImmediately)
                 }
             )
+        }
+
+        // ── 2-Playlist Sync Picker Sheet ──────────────────────────────────────
+        if (showSyncPicker) {
+            val syncSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            var selectedIds by rememberSaveable(syncPickerInitialId) {
+                mutableStateOf(syncPickerInitialId?.let { listOf(it) } ?: emptyList<String>())
+            }
+
+            ModalBottomSheet(
+                onDismissRequest = {
+                    showSyncPicker = false
+                    syncPickerInitialId = null
+                },
+                sheetState = syncSheetState,
+                containerColor = Color(0xFF0E0E10),
+                scrimColor = Color.Black.copy(alpha = 0.70f),
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                dragHandle = {
+                    Box(
+                        modifier = Modifier
+                            .padding(vertical = 12.dp)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .background(Color.White.copy(alpha = 0.2f), RoundedCornerShape(2.dp))
+                    )
+                }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 20.dp)
+                ) {
+                    // Sheet Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "Sync 2 Playlists",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PureWhite,
+                                letterSpacing = (-0.4).sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Select any 2 playlists to blend into an interleaved mix",
+                                fontSize = 13.sp,
+                                color = Color(0xFFA0A0A0)
+                            )
+                        }
+
+                        // Badge showing "0/2", "1/2", or "2/2"
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1E1E24))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "${selectedIds.size}/2",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selectedIds.size == 2) PureWhite else Color(0xFF9E9E9E)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Playlists list
+                    val options = remember(likedTracks, customPlaylists, coverVersion) {
+                        val list = mutableListOf<SyncOptionItem>()
+                        if (likedTracks.isNotEmpty()) {
+                            val customCover = getCover("liked_songs")
+                            val art = customCover ?: likedTracks.firstOrNull()?.artworkUrl.orEmpty()
+                            list.add(
+                                SyncOptionItem(
+                                    id = "liked_songs",
+                                    title = "Liked Songs",
+                                    subtitle = "${likedTracks.size} tracks",
+                                    artwork = art,
+                                    isLiked = true
+                                )
+                            )
+                        }
+                        customPlaylists.forEach { pl ->
+                            val customCover = getCover(pl.id)
+                            val art = customCover ?: pl.tracks.firstOrNull()?.artworkUrl.orEmpty()
+                            list.add(
+                                SyncOptionItem(
+                                    id = pl.id,
+                                    title = pl.title,
+                                    subtitle = "${pl.tracks.size} tracks",
+                                    artwork = art,
+                                    isLiked = false
+                                )
+                            )
+                        }
+                        list
+                    }
+
+                    if (options.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No playlists available to sync yet.\nCreate at least two playlists or add songs to Liked Songs.",
+                                color = Color(0xFF757575),
+                                fontSize = 14.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(options.size) { index ->
+                                val item = options[index]
+                                val isSelected = selectedIds.contains(item.id)
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (isSelected) Color(0xFF1E1E24) else Color(0xFF141416))
+                                        .vybeSpringClickable(pressedScale = 0.97f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedIds = if (isSelected) {
+                                                selectedIds - item.id
+                                            } else {
+                                                if (selectedIds.size < 2) {
+                                                    selectedIds + item.id
+                                                } else {
+                                                    // Replace second item
+                                                    listOf(selectedIds[0], item.id)
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        // Artwork
+                                        Box(
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color(0xFF222226)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (item.artwork.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = ImageRequest.Builder(LocalContext.current)
+                                                        .data(item.artwork)
+                                                        .crossfade(true)
+                                                        .build(),
+                                                    contentDescription = item.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else if (item.isLiked) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                colors = listOf(Color(0xFF5A44BA), Color(0xFF8B5CF6))
+                                                            )
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Favorite,
+                                                        contentDescription = null,
+                                                        tint = PureWhite,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Tune,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF757575),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.width(12.dp))
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.title,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = PureWhite,
+                                                letterSpacing = (-0.2).sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = item.subtitle,
+                                                fontSize = 12.sp,
+                                                color = Color(0xFFA0A0A0),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        // Selection circle badge
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) PureWhite else Color(0xFF25252A)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = Color.Black,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        val canSync = selectedIds.size == 2
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(if (canSync) PureWhite else Color(0xFF1E1E22))
+                                .vybeSpringClickable(pressedScale = if (canSync) 0.96f else 1f) {
+                                    if (canSync) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onSyncPlaylists(selectedIds[0], selectedIds[1])
+                                        showSyncPicker = false
+                                        syncPickerInitialId = null
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SyncAlt,
+                                    contentDescription = null,
+                                    tint = if (canSync) Color.Black else Color(0xFF757575),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (canSync) "Sync & Play Mix" else "Select 2 playlists to sync",
+                                    color = if (canSync) Color.Black else Color(0xFF757575),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2036,7 +2574,8 @@ fun PlaylistDetailScreen(
     onDeleteDownloadedPlaylist: (() -> Unit)? = null,
     onChangeCoverClick: (() -> Unit)? = null,
     isPinned: Boolean = false,
-    onTogglePin: (() -> Unit)? = null
+    onTogglePin: (() -> Unit)? = null,
+    onSyncPlaylist: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -2939,6 +3478,16 @@ fun PlaylistDetailScreen(
                         expanded = showOptionsMenu && !isScrolledPastHero,
                         onDismissRequest = { showOptionsMenu = false }
                     ) {
+                        if (onSyncPlaylist != null) {
+                            VybeDropdownMenuItem(
+                                text = "Sync with another playlist",
+                                leadingIcon = Icons.Rounded.SyncAlt,
+                                onClick = {
+                                    onSyncPlaylist()
+                                    showOptionsMenu = false
+                                }
+                            )
+                        }
                         VybeDropdownMenuItem(
                             text = "Rearrange songs",
                             leadingIcon = Icons.Default.Tune,
@@ -3145,6 +3694,16 @@ fun PlaylistDetailScreen(
                             expanded = showOptionsMenu && isScrolledPastHero,
                             onDismissRequest = { showOptionsMenu = false }
                         ) {
+                            if (onSyncPlaylist != null) {
+                                VybeDropdownMenuItem(
+                                    text = "Sync with another playlist",
+                                    leadingIcon = Icons.Rounded.SyncAlt,
+                                    onClick = {
+                                        onSyncPlaylist()
+                                        showOptionsMenu = false
+                                    }
+                                )
+                            }
                             VybeDropdownMenuItem(
                                 text = "Rearrange songs",
                                 leadingIcon = Icons.Default.Tune,

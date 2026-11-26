@@ -157,6 +157,7 @@ fun MainScreen(
     val failedTrackIds by viewModel.failedTrackIds.collectAsState()
     val activePlaylistDownloads by viewModel.activePlaylistDownloads.collectAsState()
     val localTracks by viewModel.localTracks.collectAsState()
+    val syncedPlaylistSession by viewModel.syncedPlaylistSession.collectAsState()
     val recentSearches by viewModel.recentSearches.collectAsState()
     val isYouTubeResolving by viewModel.isYouTubeResolving.collectAsState()
     val isCurrentDownloaded = currentTrack?.let { downloadedTracks.any { dt -> dt.id == it.id } } ?: false
@@ -461,6 +462,9 @@ fun MainScreen(
                                 customPlaylists = customPlaylists,
                                 downloadedTracks = downloadedTracks,
                                 localTracks = localTracks,
+                                syncedPlaylistSession = syncedPlaylistSession,
+                                onSyncPlaylists = { a, b -> viewModel.syncPlaylists(a, b) },
+                                onUnsyncPlaylists = { viewModel.unsyncPlaylists() },
                                 onScanLocalAudio = { viewModel.scanLocalAudio() },
                                 isRefreshingLibrary = isScanningLocalAudio,
                                 onRefreshLibrary = { viewModel.scanLocalAudio() },
