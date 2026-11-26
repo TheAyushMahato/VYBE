@@ -60,6 +60,7 @@ fun AlbumDetailScreen(
     isLoading: Boolean,
     currentTrack: Track?,
     isPlaying: Boolean,
+    isShuffleEnabled: Boolean = false,
     onBackClick: () -> Unit,
     onPlayAllClick: (List<Track>, Boolean) -> Unit,
     onTrackClick: (Track, List<Track>) -> Unit,
@@ -259,11 +260,12 @@ fun AlbumDetailScreen(
                         ) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 // 50dp circular Shuffle button
+                                val isShuffleActive = isShuffleEnabled && isCurrentAlbumPlaying
                                 Box(
                                     modifier = Modifier
                                         .size(50.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFF242424))
+                                        .background(if (isShuffleActive) Color.White else Color(0xFF242424))
                                         .bouncyClickable {
                                             if (tracks.isNotEmpty()) onPlayAllClick(tracks, true)
                                         },
@@ -272,7 +274,7 @@ fun AlbumDetailScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Shuffle,
                                         contentDescription = "Shuffle",
-                                        tint = Color.White,
+                                        tint = if (isShuffleActive) Color(0xFF111111) else Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }

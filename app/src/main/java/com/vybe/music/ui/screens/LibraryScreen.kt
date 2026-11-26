@@ -294,6 +294,7 @@ fun LibraryScreen(
     onRefreshLibrary: () -> Unit = {},
     isPlaying: Boolean = false,
     currentTrack: Track? = null,
+    isShuffleEnabled: Boolean = false,
     onCreatePlaylist: (String) -> Unit = {},
     onDeleteDownloadedTrack: (String) -> Unit = {},
     onDeletePlaylist: (String) -> Unit = {},
@@ -428,6 +429,7 @@ fun LibraryScreen(
                 subtitleDate = "On this device • ${localTracks.size} songs",
                 isPlaying = isPlaying,
                 currentTrack = currentTrack,
+                isShuffleEnabled = isShuffleEnabled,
                 isPinned = false,
                 downloadedTrackIds = downloadedTrackIds,
                 downloadingTrackIds = downloadingTrackIds,
@@ -453,6 +455,7 @@ fun LibraryScreen(
                 subtitleDate = "Updated today",
                 isPlaying = isPlaying,
                 currentTrack = currentTrack,
+                isShuffleEnabled = isShuffleEnabled,
                 isLikedSongs = true,
                 isPinned = isPinned,
                 customCoverUrl = customCover,
@@ -494,6 +497,7 @@ fun LibraryScreen(
                 subtitleDate = "Offline",
                 isPlaying = isPlaying,
                 currentTrack = currentTrack,
+                isShuffleEnabled = isShuffleEnabled,
                 isDownloads = true,
                 isPinned = isPinned,
                 customCoverUrl = customCover,
@@ -529,6 +533,7 @@ fun LibraryScreen(
                 subtitleDate = pl.createdAt,
                 isPlaying = isPlaying,
                 currentTrack = currentTrack,
+                isShuffleEnabled = isShuffleEnabled,
                 isPinned = isPinned,
                 customCoverUrl = customCover,
                 onTogglePin = {
@@ -2575,7 +2580,8 @@ fun PlaylistDetailScreen(
     onChangeCoverClick: (() -> Unit)? = null,
     isPinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
-    onSyncPlaylist: (() -> Unit)? = null
+    onSyncPlaylist: (() -> Unit)? = null,
+    isShuffleEnabled: Boolean = false
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -2585,7 +2591,6 @@ fun PlaylistDetailScreen(
 
     var localTracks by remember(tracks) { mutableStateOf(tracks) }
     var isReorderMode by remember { mutableStateOf(false) }
-    var isShuffleActive by remember { mutableStateOf(false) }
 
     var isSearchOpen by remember { mutableStateOf(false) }
     var inPlaylistSearchQuery by remember { mutableStateOf("") }
@@ -2603,6 +2608,7 @@ fun PlaylistDetailScreen(
     val allDownloaded = localTracks.isNotEmpty() && downloadedCount == localTracks.size
 
     val isThisPlaylistPlaying = isPlaying && currentTrack != null && localTracks.any { it.id == currentTrack.id }
+    val isShuffleActive = isShuffleEnabled && isThisPlaylistPlaying
 
     val configuration = LocalConfiguration.current
     val heroHeight = 440.dp
@@ -2774,9 +2780,8 @@ fun PlaylistDetailScreen(
                                     .background(if (isShuffleActive) Color.White else Color(0xFF282828).copy(alpha = 0.85f))
                                     .bouncyClickable(pressedScale = 0.88f) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        isShuffleActive = !isShuffleActive
                                         if (displayedTracks.isNotEmpty()) {
-                                            onPlayTracks(displayedTracks, isShuffleActive)
+                                            onPlayTracks(displayedTracks, true)
                                         }
                                     },
                                 contentAlignment = Alignment.Center

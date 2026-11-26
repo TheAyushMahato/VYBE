@@ -580,7 +580,11 @@ class PlayerViewModel @JvmOverloads constructor(
                         pendingQueueToPlay = null
                         val idx = pendingStartIndex
                         pendingStartIndex = 0
-                        playQueue(pendingList, idx)
+                        if (_isShuffleEnabled.value && originalQueue.isNotEmpty()) {
+                            startPlaybackInternal(pendingList, idx, originalQueue, true)
+                        } else {
+                            playQueue(pendingList, idx)
+                        }
                     } else {
                         pendingTrackToPlay?.let { track ->
                             pendingTrackToPlay = null
@@ -1456,13 +1460,75 @@ class PlayerViewModel @JvmOverloads constructor(
         playQueue(fullList, startIndex)
     }
 
+    fun shuffleAndPlay(tracks: List<Track>, sourceName: String? = null) {
+        if (tracks.isEmpty()) return
+
+        val mappedTracks = mapTracksWithCachedUris(tracks)
+        originalQueue = mappedTracks
+
+        val currentId = _currentTrack.value?.id
+        val shuffled = mappedTracks.shuffled(kotlin.random.Random.Default).toMutableList()
+
+        if (shuffled.size > 1 && shuffled.first().id == currentId) {
+            val diffIdx = shuffled.indexOfFirst { it.id != currentId }
+            if (diffIdx > 0) {
+                val item = shuffled.removeAt(diffIdx)
+                shuffled.add(0, item)
+            } else {
+                val first = shuffled.removeAt(0)
+                shuffled.add(first)
+            }
+        }
+
+        startPlaybackInternal(
+            listToPlay = shuffled,
+            startIndex = 0,
+            originalList = mappedTracks,
+            isShuffle = true
+        )
+    }
+
     fun playTrackList(tracks: List<Track>, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
-        playQueue(tracks, startIndex = 0, shuffle = shuffle)
+        if (shuffle) {
+            shuffleAndPlay(tracks)
+        } else {
+            playQueue(tracks, startIndex = 0, shuffle = false)
+        }
     }
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        if (shuffle && startIndex == 0) {
+            shuffleAndPlay(tracks)
+            return
+        }
+
+        val mappedTracks = mapTracksWithCachedUris(tracks)
+        val listToPlay = if (shuffle) {
+            val selected = mappedTracks.getOrNull(startIndex) ?: mappedTracks.first()
+            val remaining = mappedTracks.filter { it.id != selected.id }.shuffled()
+            listOf(selected) + remaining
+        } else {
+            mappedTracks
+        }
+        val safeIndex = if (shuffle) 0 else startIndex.coerceIn(0, listToPlay.size - 1)
+
+        startPlaybackInternal(
+            listToPlay = listToPlay,
+            startIndex = safeIndex,
+            originalList = mappedTracks,
+            isShuffle = shuffle
+        )
+    }
+
+    private fun startPlaybackInternal(
+        listToPlay: List<Track>,
+        startIndex: Int,
+        originalList: List<Track>,
+        isShuffle: Boolean
+    ) {
+        if (listToPlay.isEmpty()) return
 
         if (_isVideoMode.value) {
             _isVideoLoading.value = true
@@ -1478,16 +1544,20 @@ class PlayerViewModel @JvmOverloads constructor(
             _currentVideoStream.value = null
         }
 
+        val safeIndex = startIndex.coerceIn(0, listToPlay.size - 1)
+        val selectedTrack = listToPlay.getOrNull(safeIndex) ?: listToPlay.first()
+
         val controller = mediaController
         if (controller == null) {
-            val selected = tracks.getOrNull(startIndex) ?: tracks.first()
-            pendingTrackToPlay = selected
-            pendingQueueToPlay = tracks
-            pendingStartIndex = startIndex
-            _currentTrack.value = selected
+            pendingTrackToPlay = selectedTrack
+            pendingQueueToPlay = listToPlay
+            pendingStartIndex = safeIndex
+            originalQueue = originalList
+            _isShuffleEnabled.value = isShuffle
+            _currentTrack.value = selectedTrack
             _playbackPositionMs.value = 0L
-            _durationMs.value = selected.durationMs
-            _queue.value = tracks
+            _durationMs.value = selectedTrack.durationMs
+            _queue.value = listToPlay
             _isPlaying.value = true
             return
         }
@@ -1500,32 +1570,8 @@ class PlayerViewModel @JvmOverloads constructor(
             Log.e("VYBE_PLAYER", "Error stopping previous playback: ${e.message}", e)
         }
 
-        val mappedTracks = tracks.map { t ->
-            val localUri = offlineDownloadManager.getLocalFileUri(t.id)
-            if (localUri != null) {
-                t.copy(mediaUri = localUri.toString())
-            } else {
-                val cached = YouTubeAudioExtractor.getCachedStreamUrl(t.id)
-                if (cached != null && !YouTubeAudioExtractor.isPreviewUrl(cached)) {
-                    val properDuration = if (t.durationMs > 45000L) t.durationMs else 210000L
-                    t.copy(mediaUri = cached, durationMs = properDuration)
-                } else {
-                    t
-                }
-            }
-        }
-        originalQueue = mappedTracks
-
-        val listToPlay = if (shuffle) {
-            val selected = mappedTracks.getOrNull(startIndex) ?: mappedTracks.first()
-            val remaining = mappedTracks.filter { it.id != selected.id }.shuffled()
-            listOf(selected) + remaining
-        } else {
-            mappedTracks
-        }
-        val safeIndex = if (shuffle) 0 else startIndex.coerceIn(0, listToPlay.size - 1)
-        val selectedTrack = listToPlay.getOrNull(safeIndex) ?: listToPlay.first()
-        _isShuffleEnabled.value = shuffle
+        originalQueue = originalList
+        _isShuffleEnabled.value = isShuffle
         isLoadingNewTrack = true
 
         val prevTrack = _currentTrack.value
@@ -1589,6 +1635,7 @@ class PlayerViewModel @JvmOverloads constructor(
                         _durationMs.value = properDuration
                         val updatedList = listToPlay.map { if (it.id == current.id) upgradedTrack else it }
                         _queue.value = updatedList
+                        originalQueue = originalQueue.map { if (it.id == current.id) upgradedTrack else it }
 
                         YouTubeAudioExtractor.getCachedTrackFormat(current.id)?.let {
                             _currentAudioFormat.value = it
@@ -1673,6 +1720,7 @@ class PlayerViewModel @JvmOverloads constructor(
                             val upgradedTrack = current.copy(mediaUri = fullAudioUrl)
                             _currentTrack.value = upgradedTrack
                             _queue.value = _queue.value.map { if (it.id == current.id) upgradedTrack else it }
+                            originalQueue = originalQueue.map { if (it.id == current.id) upgradedTrack else it }
 
                             val ctrl = mediaController
                             if (ctrl != null && ctrl.currentMediaItem?.mediaId == current.id && _currentTrack.value?.id == current.id) {
@@ -1695,6 +1743,23 @@ class PlayerViewModel @JvmOverloads constructor(
                 }
             } else {
                 Log.d("PlayerViewModel", "Playing offline track '${current.title}' directly from: ${current.mediaUri}")
+            }
+        }
+    }
+
+    private fun mapTracksWithCachedUris(tracks: List<Track>): List<Track> {
+        return tracks.map { t ->
+            val localUri = offlineDownloadManager.getLocalFileUri(t.id)
+            if (localUri != null) {
+                t.copy(mediaUri = localUri.toString())
+            } else {
+                val cached = YouTubeAudioExtractor.getCachedStreamUrl(t.id)
+                if (cached != null && !YouTubeAudioExtractor.isPreviewUrl(cached)) {
+                    val properDuration = if (t.durationMs > 45000L) t.durationMs else 210000L
+                    t.copy(mediaUri = cached, durationMs = properDuration)
+                } else {
+                    t
+                }
             }
         }
     }

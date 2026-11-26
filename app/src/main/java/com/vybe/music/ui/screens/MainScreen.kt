@@ -349,8 +349,11 @@ fun MainScreen(
                         isLoading = isAlbumLoading,
                         currentTrack = currentTrack,
                         isPlaying = isPlaying,
+                        isShuffleEnabled = isShuffleEnabled,
                         onBackClick = { viewModel.closeAlbum() },
-                        onPlayAllClick = { tracks, shuffle -> viewModel.playTrackList(tracks, shuffle) },
+                        onPlayAllClick = { tracks, shuffle ->
+                            if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                        },
                         onTrackClick = { track, list -> viewModel.playTrack(track, list) },
                         onArtistClick = { nextArtist ->
                             viewModel.closeAlbum()
@@ -366,8 +369,11 @@ fun MainScreen(
                         isLoading = isArtistDetailLoading,
                         currentTrack = currentTrack,
                         isPlaying = isPlaying,
+                        isShuffleEnabled = isShuffleEnabled,
                         onBackClick = { selectedArtistDetail = null },
-                        onPlayAllClick = { tracks, shuffle -> viewModel.playTrackList(tracks, shuffle) },
+                        onPlayAllClick = { tracks, shuffle ->
+                            if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                        },
                         onTrackClick = { track, list -> viewModel.playTrack(track, list) },
                         onArtistClick = { nextArtist ->
                             selectedArtistDetail = nextArtist
@@ -409,7 +415,9 @@ fun MainScreen(
                                 onRefreshHome = { viewModel.refreshHomeFeed() },
                                 heroRefreshKey = heroRefreshKey,
                                 onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                                onPlayTracks = { tracks, shuffle -> viewModel.playTrackList(tracks, shuffle) },
+                                onPlayTracks = { tracks, shuffle ->
+                                    if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                                },
                                 onOpenArtistDetail = openArtistDetail,
                                 onAlbumClick = { browseId, title, artist, art, yr ->
                                     viewModel.openAlbum(browseId, title, artist, art, yr)
@@ -421,7 +429,7 @@ fun MainScreen(
                                 },
                                 onLikedSongsQuickAccess = {
                                     if (likedTracks.isNotEmpty()) {
-                                        viewModel.playTrackList(likedTracks, shuffle = true)
+                                        viewModel.shuffleAndPlay(likedTracks)
                                     } else {
                                         Toast.makeText(context, "Like a few songs first to play your Liked mix", Toast.LENGTH_SHORT).show()
                                         viewModel.showBanner("Like a few songs first to play your Liked mix")
@@ -488,7 +496,10 @@ fun MainScreen(
                                 onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
                                 onProfileClick = { viewModel.openSettings() },
                                 onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                                onPlayTracks = { tracks, shuffle -> viewModel.playTrackList(tracks, shuffle) },
+                                onPlayTracks = { tracks, shuffle ->
+                                    if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                                },
+                                isShuffleEnabled = isShuffleEnabled,
                                 onDetailStateChanged = { isLibraryDetailOpen = it },
                                 userPhotoUrl = userPhotoUrl,
                                 hazeState = hazeState,
