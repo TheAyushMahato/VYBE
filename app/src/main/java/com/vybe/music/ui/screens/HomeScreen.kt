@@ -612,15 +612,16 @@ fun HomeScreen(
             contentPadding = PaddingValues(
                 top = statusBarTop + 64.dp, // Below pinned header with status bar
                 bottom = contentPadding.calculateBottomPadding()
-            )
+            ),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
 
-            // ── Dynamic Greeting & Date Row ─────────────────────────
-            item {
+            // ── Dynamic Greeting & Date Row (on pure #000000 black) ────
+            item(key = "home_greeting") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = greeting,
@@ -645,8 +646,8 @@ fun HomeScreen(
                 }
             }
 
-            // ── Hero Card: Vybe Flow ──────────────────────────────────────
-            item {
+            // ── Hero Container: Vybe Flow (top 26.dp, bottom 8.dp) ────
+            item(key = "home_vybe_flow") {
                 VybeFlowHeroCard(
                     artworkUrl = dailyHeroPosterUrl,
                     onPlayClick = {
@@ -654,137 +655,141 @@ fun HomeScreen(
                             onPlayTracks(allTracks, true)
                         }
                     },
+                    shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
-                        .padding(bottom = 20.dp)
                 )
             }
 
-            // ── Section 1: Quick picks ───────────────────────────────────────
-            item {
-                SectionHeader(
+            // ── Section 1: Quick picks ────
+            item(key = "home_quick_picks") {
+                HomeGroupedSection(
                     title = "Quick picks",
                     subtitle = "Because you listen to ${selectedArtist.ifEmpty { "Arijit Singh" }}",
+                    shape = RoundedCornerShape(8.dp),
                     showShuffleIcon = true,
                     showPlayAll = true,
                     onShuffleClick = { onPlayTracks(quickPicksTracks, true) },
                     onPlayAllClick = { onPlayTracks(quickPicksTracks, false) }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
                 ) {
-                    items(quickPicksTracks, key = { "qp_${it.id}" }) { track ->
-                        val isCurrent = currentTrack?.id == track.id
-                        EditorialCard(
-                            artworkUrl = track.artworkUrl,
-                            title = track.title,
-                            subtitle = track.artist,
-                            showPlayOverlay = true,
-                            isPlaying = isPlaying && isCurrent,
-                            onClick = { onTrackClick(track, quickPicksTracks) },
-                            onPlayOverlayClick = { onTrackClick(track, quickPicksTracks) }
-                        )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(quickPicksTracks, key = { "qp_${it.id}" }) { track ->
+                            val isCurrent = currentTrack?.id == track.id
+                            EditorialCard(
+                                artworkUrl = track.artworkUrl,
+                                title = track.title,
+                                subtitle = track.artist,
+                                showPlayOverlay = true,
+                                isPlaying = isPlaying && isCurrent,
+                                onClick = { onTrackClick(track, quickPicksTracks) },
+                                onPlayOverlayClick = { onTrackClick(track, quickPicksTracks) }
+                            )
+                        }
                     }
                 }
             }
 
-            // ── Section 2: Fresh finds ───────────────────────────────────────
-            item {
-                SectionHeader(
+            // ── Section 2: Fresh finds ────
+            item(key = "home_fresh_finds") {
+                HomeGroupedSection(
                     title = "Fresh finds",
                     subtitle = "New tracks tailored to your rotation",
+                    shape = RoundedCornerShape(8.dp),
                     showShuffleIcon = true,
                     showPlayAll = true,
                     onShuffleClick = { onPlayTracks(freshFindsTracks, true) },
                     onPlayAllClick = { onPlayTracks(freshFindsTracks, false) }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
                 ) {
-                    items(freshFindsTracks, key = { "ff_${it.id}" }) { track ->
-                        val isCurrent = currentTrack?.id == track.id
-                        EditorialCard(
-                            artworkUrl = track.artworkUrl,
-                            title = track.title,
-                            subtitle = track.artist,
-                            badgeText = "NEW",
-                            showPlayOverlay = true,
-                            isPlaying = isPlaying && isCurrent,
-                            onClick = { onTrackClick(track, freshFindsTracks) },
-                            onPlayOverlayClick = { onTrackClick(track, freshFindsTracks) }
-                        )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(freshFindsTracks, key = { "ff_${it.id}" }) { track ->
+                            val isCurrent = currentTrack?.id == track.id
+                            EditorialCard(
+                                artworkUrl = track.artworkUrl,
+                                title = track.title,
+                                subtitle = track.artist,
+                                badgeText = "NEW",
+                                showPlayOverlay = true,
+                                isPlaying = isPlaying && isCurrent,
+                                onClick = { onTrackClick(track, freshFindsTracks) },
+                                onPlayOverlayClick = { onTrackClick(track, freshFindsTracks) }
+                            )
+                        }
                     }
                 }
             }
 
-            // ── Section 3: Jump back in ──────────────────────────────────────
-            item {
-                SectionHeader(
+            // ── Section 3: Jump back in ────
+            item(key = "home_jump_back_in") {
+                HomeGroupedSection(
                     title = "Jump back in",
                     subtitle = "From your listening history",
+                    shape = RoundedCornerShape(8.dp),
                     showPlayAll = true,
                     onPlayAllClick = { onPlayTracks(jumpBackInTracks, false) }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
                 ) {
-                    items(jumpBackInTracks, key = { "jbi_${it.id}" }) { track ->
-                        val isCurrent = currentTrack?.id == track.id
-                        EditorialCard(
-                            artworkUrl = track.artworkUrl,
-                            title = track.title,
-                            subtitle = track.artist,
-                            showPlayOverlay = true,
-                            isPlaying = isPlaying && isCurrent,
-                            onClick = { onTrackClick(track, jumpBackInTracks) },
-                            onPlayOverlayClick = { onTrackClick(track, jumpBackInTracks) }
-                        )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(jumpBackInTracks, key = { "jbi_${it.id}" }) { track ->
+                            val isCurrent = currentTrack?.id == track.id
+                            EditorialCard(
+                                artworkUrl = track.artworkUrl,
+                                title = track.title,
+                                subtitle = track.artist,
+                                showPlayOverlay = true,
+                                isPlaying = isPlaying && isCurrent,
+                                onClick = { onTrackClick(track, jumpBackInTracks) },
+                                onPlayOverlayClick = { onTrackClick(track, jumpBackInTracks) }
+                            )
+                        }
                     }
                 }
             }
 
-            // ── Section 4: Mixes to explore ──────────────────────────────────
-            item {
-                SectionHeader(
+            // ── Section 4: Mixes to explore ────
+            item(key = "home_mixes") {
+                HomeGroupedSection(
                     title = "Mixes to explore",
                     subtitle = "Familiar favorites, fresh combinations...",
+                    shape = RoundedCornerShape(8.dp),
                     showShufflePill = true,
                     onShuffleClick = {
                         val allMixTracks = mixes.flatMap { it.tracks }
                         onPlayTracks(allMixTracks, true)
                     }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
                 ) {
-                    items(mixes, key = { "mix_${it.title}" }) { mix ->
-                        val firstTrack = mix.tracks.firstOrNull() ?: allTracks.first()
-                        val isCurrent = currentTrack?.id == firstTrack.id
-                        EditorialCard(
-                            artworkUrl = mix.artworkUrl,
-                            title = mix.title,
-                            subtitle = mix.subtitle,
-                            badgeText = "((o)) MIX",
-                            showPlayOverlay = true,
-                            isPlaying = isPlaying && isCurrent,
-                            onClick = { onPlayTracks(mix.tracks, false) },
-                            onPlayOverlayClick = { onPlayTracks(mix.tracks, false) }
-                        )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(mixes, key = { "mix_${it.title}" }) { mix ->
+                            val firstTrack = mix.tracks.firstOrNull() ?: allTracks.first()
+                            val isCurrent = currentTrack?.id == firstTrack.id
+                            EditorialCard(
+                                artworkUrl = mix.artworkUrl,
+                                title = mix.title,
+                                subtitle = mix.subtitle,
+                                badgeText = "((o)) MIX",
+                                showPlayOverlay = true,
+                                isPlaying = isPlaying && isCurrent,
+                                onClick = { onPlayTracks(mix.tracks, false) },
+                                onPlayOverlayClick = { onPlayTracks(mix.tracks, false) }
+                            )
+                        }
                     }
                 }
             }
 
-            // ── Artist Spotlight Card (Auto-Rotating) ────────────────────────
-            item {
+            // ── Artist Spotlight Card (Auto-Rotating) ────
+            item(key = "home_spotlight") {
                 val activeSpotlight = spotlightCandidates.getOrNull(
                     if (spotlightCandidates.isNotEmpty()) currentSpotlightIndex % spotlightCandidates.size else 0
                 )
@@ -798,163 +803,164 @@ fun HomeScreen(
                             summary = artistSummary,
                             onPlayArtistClick = { onOpenArtistDetail(artistSummary.name, true) },
                             onViewArtistClick = { onOpenArtistDetail(artistSummary.name, false) },
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .padding(top = 4.dp, bottom = 24.dp)
+                                .padding(horizontal = 12.dp)
                         )
                     }
                 }
             }
 
-            // ── Section 5: Artists for you ───────────────────────────────────
-            item {
-                SectionHeader(
+            // ── Section 5: Artists for you ────
+            item(key = "home_artists_for_you") {
+                HomeGroupedSection(
                     title = "Artists for you",
-                    subtitle = "Verified artists • Tap card for profile, tap play for radio queue"
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
+                    subtitle = "Verified artists • Tap card for profile, tap play for radio queue",
+                    shape = RoundedCornerShape(8.dp)
                 ) {
-                    items(homeArtistsForYou, key = { "art_${it.name}" }) { artist ->
-                        val matchingTracks = allTracks.filter {
-                            it.artist.contains(artist.name.split(" ").first(), ignoreCase = true)
-                        }.ifEmpty { allTracks }
-
-                        ArtistCircleCard(
-                            artist = artist,
-                            onArtistClick = {
-                                onOpenArtistDetail(artist.name, false)
-                            },
-                            onPlayRadioClick = {
-                                onOpenArtistDetail(artist.name, true)
-                            }
-                        )
-                    }
-                }
-            }
-
-            // ── Section 6: Trending today ────────────────────────────────────
-            item {
-                SectionHeader(
-                    title = "Trending today",
-                    subtitle = "Most played tracks worldwide right now",
-                    showShuffleIcon = true,
-                    showPlayAll = true,
-                    onShuffleClick = { onPlayTracks(trendingTodayTracks, true) },
-                    onPlayAllClick = { onPlayTracks(trendingTodayTracks, false) }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
-                ) {
-                    items(trendingTodayTracks, key = { "tt_${it.id}" }) { track ->
-                        val isCurrent = currentTrack?.id == track.id
-                        EditorialCard(
-                            artworkUrl = track.artworkUrl,
-                            title = track.title,
-                            subtitle = track.artist,
-                            showPlayOverlay = true,
-                            isPlaying = isPlaying && isCurrent,
-                            onClick = { onTrackClick(track, trendingTodayTracks) },
-                            onPlayOverlayClick = { onTrackClick(track, trendingTodayTracks) }
-                        )
-                    }
-                }
-            }
-
-            // ── Section 7: Favorites to revisit ──────────────────────────────
-            if (favoriteTracks.isNotEmpty()) {
-                item {
-                    val favCountText = if (likedTracks.isNotEmpty()) "${likedTracks.size}" else "${favoriteTrackIds.size}"
-                    SectionHeader(
-                        title = "Favorites to revisit",
-                        subtitle = "From your $favCountText liked tracks",
-                        showPlayAll = true,
-                        onPlayAllClick = { onPlayTracks(favoriteTracks, false) }
-                    )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.padding(bottom = 26.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(favoriteTracks, key = { "fav_${it.id}" }) { track ->
-                            val isCurrent = currentTrack?.id == track.id
-                            EditorialCard(
-                                artworkUrl = track.artworkUrl,
-                                title = track.title,
-                                subtitle = track.artist,
-                                showPlayOverlay = true,
-                               isPlaying = isPlaying && isCurrent,
-                                onClick = { onTrackClick(track, favoriteTracks) },
-                                onPlayOverlayClick = { onTrackClick(track, favoriteTracks) }
+                        items(homeArtistsForYou, key = { "art_${it.name}" }) { artist ->
+                            ArtistCircleCard(
+                                artist = artist,
+                                onArtistClick = {
+                                    onOpenArtistDetail(artist.name, false)
+                                },
+                                onPlayRadioClick = {
+                                    onOpenArtistDetail(artist.name, true)
+                                }
                             )
                         }
                     }
                 }
             }
 
-            // ── Section 8: Albums for you ────────────────────────────────────
-            item {
-                SectionHeader(
-                    title = "Albums for you",
-                    subtitle = "Original Master Studio Artwork",
-                    showMorePill = true,
-                    onMoreClick = { showMoreAlbumsSheet = true }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
+            // ── Section 6: Trending today ────
+            item(key = "home_trending") {
+                HomeGroupedSection(
+                    title = "Trending today",
+                    subtitle = "Most played tracks worldwide right now",
+                    shape = RoundedCornerShape(8.dp),
+                    showShuffleIcon = true,
+                    showPlayAll = true,
+                    onShuffleClick = { onPlayTracks(trendingTodayTracks, true) },
+                    onPlayAllClick = { onPlayTracks(trendingTodayTracks, false) }
                 ) {
-                    items(albums, key = { "alb_${it.title}" }) { album ->
-                        EditorialCard(
-                            artworkUrl = album.artworkUrl,
-                            title = album.title,
-                            subtitle = album.subtitle,
-                            showPlayOverlay = false, // NO play overlay on artwork
-                            onClick = {
-                                onAlbumClick(album.browseId, album.title, album.artist, album.artworkUrl, album.year)
-                            }
-                        )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(trendingTodayTracks, key = { "tt_${it.id}" }) { track ->
+                            val isCurrent = currentTrack?.id == track.id
+                            EditorialCard(
+                                artworkUrl = track.artworkUrl,
+                                title = track.title,
+                                subtitle = track.artist,
+                                showPlayOverlay = true,
+                                isPlaying = isPlaying && isCurrent,
+                                onClick = { onTrackClick(track, trendingTodayTracks) },
+                                onPlayOverlayClick = { onTrackClick(track, trendingTodayTracks) }
+                            )
+                        }
                     }
                 }
             }
 
-            // ── Section 9: New releases ──────────────────────────────────────
-            item {
-                SectionHeader(
+            // ── Section 7: Favorites to revisit ────
+            if (favoriteTracks.isNotEmpty()) {
+                item(key = "home_favorites") {
+                    val favCountText = if (likedTracks.isNotEmpty()) "${likedTracks.size}" else "${favoriteTrackIds.size}"
+                    HomeGroupedSection(
+                        title = "Favorites to revisit",
+                        subtitle = "From your $favCountText liked tracks",
+                        shape = RoundedCornerShape(8.dp),
+                        showPlayAll = true,
+                        onPlayAllClick = { onPlayTracks(favoriteTracks, false) }
+                    ) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(favoriteTracks, key = { "fav_${it.id}" }) { track ->
+                                val isCurrent = currentTrack?.id == track.id
+                                EditorialCard(
+                                    artworkUrl = track.artworkUrl,
+                                    title = track.title,
+                                    subtitle = track.artist,
+                                    showPlayOverlay = true,
+                                    isPlaying = isPlaying && isCurrent,
+                                    onClick = { onTrackClick(track, favoriteTracks) },
+                                    onPlayOverlayClick = { onTrackClick(track, favoriteTracks) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Section 8: Albums for you ────
+            item(key = "home_albums") {
+                HomeGroupedSection(
+                    title = "Albums for you",
+                    subtitle = "Original Master Studio Artwork",
+                    shape = RoundedCornerShape(8.dp),
+                    showMorePill = true,
+                    onMoreClick = { showMoreAlbumsSheet = true }
+                ) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(albums, key = { "alb_${it.title}" }) { album ->
+                            EditorialCard(
+                                artworkUrl = album.artworkUrl,
+                                title = album.title,
+                                subtitle = album.subtitle,
+                                showPlayOverlay = false, // NO play overlay on artwork
+                                onClick = {
+                                    onAlbumClick(album.browseId, album.title, album.artist, album.artworkUrl, album.year)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── Section 9: New releases (Bottom-most Container: top 8.dp, bottom 26.dp) ────
+            item(key = "home_new_releases") {
+                HomeGroupedSection(
                     title = "New releases",
                     subtitle = "Fresh drops and new albums",
+                    shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 26.dp, bottomEnd = 26.dp),
                     showPlayAll = true,
                     onPlayAllClick = { onPlayTracks(newReleasesTracks, false) }
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 26.dp)
                 ) {
-                    items(newReleasesTracks, key = { "nr_${it.id}" }) { track ->
-                        val isCurrent = currentTrack?.id == track.id
-                        EditorialCard(
-                            artworkUrl = track.artworkUrl,
-                            title = track.title,
-                            subtitle = track.artist,
-                            badgeText = "NEW",
-                            showPlayOverlay = true,
-                            isPlaying = isPlaying && isCurrent,
-                            onClick = { onTrackClick(track, newReleasesTracks) },
-                            onPlayOverlayClick = { onTrackClick(track, newReleasesTracks) }
-                        )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(newReleasesTracks, key = { "nr_${it.id}" }) { track ->
+                            val isCurrent = currentTrack?.id == track.id
+                            EditorialCard(
+                                artworkUrl = track.artworkUrl,
+                                title = track.title,
+                                subtitle = track.artist,
+                                badgeText = "NEW",
+                                showPlayOverlay = true,
+                                isPlaying = isPlaying && isCurrent,
+                                onClick = { onTrackClick(track, newReleasesTracks) },
+                                onPlayOverlayClick = { onTrackClick(track, newReleasesTracks) }
+                            )
+                        }
                     }
                 }
             }
 
             // ── Bottom Footer ────────────────────────────────────────────────
-            item {
+            item(key = "home_footer") {
                 val formattedTime = remember {
                     try {
                         val cal = Calendar.getInstance()
@@ -971,14 +977,14 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 16.dp, bottom = 24.dp),
+                        .padding(top = 16.dp, bottom = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
                         text = "♪  Updated $formattedTime • Made for you from your taste",
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = Color(0xFF757575),
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             letterSpacing = 0.2.sp
                         ),
@@ -1073,22 +1079,65 @@ fun HomeScreen(
     }
 }
 
+// ── Grouped Container Surface ────────────────────────────────────────────────
+
+@Composable
+private fun HomeGroupedSection(
+    title: String,
+    subtitle: String,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp),
+    containerColor: Color = Color(0xFF121214),
+    onShuffleClick: (() -> Unit)? = null,
+    onPlayAllClick: (() -> Unit)? = null,
+    onMoreClick: (() -> Unit)? = null,
+    showShuffleIcon: Boolean = false,
+    showPlayAll: Boolean = false,
+    showShufflePill: Boolean = false,
+    showMorePill: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clip(shape)
+            .background(containerColor)
+            .padding(top = 16.dp, bottom = 18.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SectionHeader(
+                title = title,
+                subtitle = subtitle,
+                onShuffleClick = onShuffleClick,
+                onPlayAllClick = onPlayAllClick,
+                onMoreClick = onMoreClick,
+                showShuffleIcon = showShuffleIcon,
+                showPlayAll = showPlayAll,
+                showShufflePill = showShufflePill,
+                showMorePill = showMorePill,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+            content()
+        }
+    }
+}
+
 // ── 'VYBE FLOW' Hero Editorial Card ─────────────────────────────────────────
 
 @Composable
 private fun VybeFlowHeroCard(
     artworkUrl: String,
     onPlayClick: () -> Unit,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
     modifier: Modifier = Modifier
 ) {
-    val heroCardShape = RoundedCornerShape(24.dp)
-
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(245.dp)
-            .clip(heroCardShape)
-            .background(Color.Black)
+            .clip(shape)
+            .background(Color(0xFF121214))
     ) {
         // 1. Atmospheric, rich artwork backdrop (clearly visible & moody)
         AsyncImage(
@@ -1241,7 +1290,7 @@ private fun SectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1254,8 +1303,8 @@ private fun SectionHeader(
                 text = title,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 22.sp,
-                    letterSpacing = (-0.4).sp,
+                    fontSize = 20.sp,
+                    letterSpacing = (-0.3).sp,
                     color = PureWhite
                 )
             )
@@ -1263,8 +1312,8 @@ private fun SectionHeader(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    color = Color(0xFF9E9E9E),
-                    fontSize = 13.sp,
+                    color = Color(0xFF8E8E93),
+                    fontSize = 12.5.sp,
                     letterSpacing = 0.1.sp
                 ),
                 maxLines = 1,
@@ -1272,18 +1321,18 @@ private fun SectionHeader(
             )
         }
 
-        // Right side controls (spaced 8.dp apart, borderless dark #1A1A1C buttons)
+        // Right side controls (spaced 8.dp apart, borderless dark #1E1E22 buttons)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Circular Shuffle button (40.dp, #1A1A1C)
+            // Circular Shuffle button (36.dp, #1E1E22)
             if (showShuffleIcon) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1A1A1A))
+                        .background(Color(0xFF1E1E22))
                         .bouncyClickable(pressedScale = 0.88f) { onShuffleClick?.invoke() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1291,7 +1340,7 @@ private fun SectionHeader(
                         imageVector = Icons.Default.Shuffle,
                         contentDescription = "Shuffle",
                         tint = PureWhite,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -1300,11 +1349,11 @@ private fun SectionHeader(
             if (showPlayAll) {
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(34.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1A1A1A))
+                        .background(Color(0xFF1E1E22))
                         .bouncyClickable(pressedScale = 0.90f) { onPlayAllClick?.invoke() }
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -1315,12 +1364,12 @@ private fun SectionHeader(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play all",
                             tint = PureWhite,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "Play all",
                             color = PureWhite,
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1331,11 +1380,11 @@ private fun SectionHeader(
             if (showShufflePill) {
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(34.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1A1A1A))
+                        .background(Color(0xFF1E1E22))
                         .bouncyClickable(pressedScale = 0.90f) { onShuffleClick?.invoke() }
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -1346,12 +1395,12 @@ private fun SectionHeader(
                             imageVector = Icons.Default.Shuffle,
                             contentDescription = "Shuffle",
                             tint = PureWhite,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "Shuffle",
                             color = PureWhite,
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1362,11 +1411,11 @@ private fun SectionHeader(
             if (showMorePill) {
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(34.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1A1A1A))
+                        .background(Color(0xFF1E1E22))
                         .bouncyClickable(pressedScale = 0.90f) { onMoreClick?.invoke() }
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -1376,14 +1425,14 @@ private fun SectionHeader(
                         Text(
                             text = "More",
                             color = PureWhite,
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
                             contentDescription = "More",
                             tint = PureWhite,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
@@ -1405,25 +1454,25 @@ private fun EditorialCard(
     onClick: () -> Unit,
     onPlayOverlayClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    fixedWidth: androidx.compose.ui.unit.Dp? = 164.dp
+    fixedWidth: androidx.compose.ui.unit.Dp? = 156.dp
 ) {
     Column(
         modifier = modifier
             .then(if (fixedWidth != null) Modifier.width(fixedWidth) else Modifier.fillMaxWidth())
             .bouncyClickable(pressedScale = 0.96f, onClick = onClick)
     ) {
-        // Rounded square artwork
+        // Rounded square artwork (13.dp corners, zero borders)
         Box(
             modifier = Modifier
                 .then(if (fixedWidth != null) Modifier.size(fixedWidth) else Modifier.fillMaxWidth().aspectRatio(1f))
                 .shadow(
-                    elevation = 12.dp,
-                    shape = RoundedCornerShape(18.dp),
+                    elevation = 10.dp,
+                    shape = RoundedCornerShape(13.dp),
                     ambientColor = Color.Black,
                     spotColor = Color.Black
                 )
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF181818))
+                .clip(RoundedCornerShape(13.dp))
+                .background(Color(0xFF18181A))
         ) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
@@ -1448,20 +1497,20 @@ private fun EditorialCard(
                     Text(
                         text = badgeText,
                         color = PureWhite,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.3.sp
                     )
                 }
             }
 
-            // Optional bottom-right circular dark translucent button (40.dp, #000000 at 60% alpha)
+            // Optional bottom-right circular dark translucent button (38.dp, #000000 at 60% alpha)
             if (showPlayOverlay) {
                 Box(
                     modifier = Modifier
                         .padding(8.dp)
                         .align(Alignment.BottomEnd)
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.60f))
                         .bouncyClickable(pressedScale = 0.85f) {
@@ -1479,7 +1528,7 @@ private fun EditorialCard(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = "Play",
                             tint = PureWhite,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -1488,12 +1537,12 @@ private fun EditorialCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Below artwork: bold white title (15.sp, 1 line ellipsis) + muted grey artist/subtitle (13.sp, 1 line ellipsis)
+        // Below artwork: bold white title (14.5.sp, 1 line ellipsis) + muted grey artist/subtitle (12.5.sp, 1 line ellipsis)
         Text(
             text = title,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
+                fontSize = 14.5.sp,
                 color = PureWhite
             ),
             maxLines = 1,
@@ -1503,8 +1552,8 @@ private fun EditorialCard(
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
-                color = Color(0xFF9E9E9E)
+                fontSize = 12.5.sp,
+                color = Color(0xFF8E8E93)
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

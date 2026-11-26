@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +59,7 @@ fun ArtistSpotlightCard(
     topTrackTitle: String = "Popular Hits",
     onPlayArtistClick: () -> Unit,
     onViewArtistClick: () -> Unit,
+    shape: Shape = RoundedCornerShape(8.dp),
     modifier: Modifier = Modifier
 ) {
     val validImageUrl = remember(imageUrl, artistName) {
@@ -74,8 +76,8 @@ fun ArtistSpotlightCard(
         modifier = modifier
             .fillMaxWidth()
             .height(256.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(Color(0xFF111111))
+            .clip(shape)
+            .background(Color(0xFF121214))
     ) {
         // ── Background: Sharp dimmed artist backdrop (top 65%, NO blur) ─────
         Box(
@@ -95,16 +97,16 @@ fun ArtistSpotlightCard(
             )
         }
 
-        // ── Smooth vertical gradient fading into solid #111111 at 0.62f to 1.0f ──
+        // ── Smooth vertical gradient fading into solid #121214 at 0.62f to 1.0f ──
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.35f to Color(0xFF111111).copy(alpha = 0.45f),
-                        0.62f to Color(0xFF111111),
-                        1.0f to Color(0xFF111111)
+                        0.35f to Color(0xFF121214).copy(alpha = 0.45f),
+                        0.62f to Color(0xFF121214),
+                        1.0f to Color(0xFF121214)
                     )
                 )
         )
@@ -263,6 +265,7 @@ fun ArtistSpotlightCard(
     summary: ArtistSummary,
     onPlayArtistClick: () -> Unit,
     onViewArtistClick: () -> Unit,
+    shape: Shape = RoundedCornerShape(8.dp),
     modifier: Modifier = Modifier
 ) {
     ArtistSpotlightCard(
@@ -271,6 +274,7 @@ fun ArtistSpotlightCard(
         topTrackTitle = summary.topTrackTitle.ifBlank { summary.genre },
         onPlayArtistClick = onPlayArtistClick,
         onViewArtistClick = onViewArtistClick,
+        shape = shape,
         modifier = modifier
     )
 }

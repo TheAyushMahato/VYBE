@@ -61,9 +61,9 @@ fun Modifier.vybeShimmer(
     )
 
     val shimmerColors = listOf(
-        Color(0xFF111111),
-        Color(0xFF1E1E1E),
-        Color(0xFF111111)
+        Color(0xFF121214),
+        Color(0xFF1F1F23),
+        Color(0xFF121214)
     )
 
     val brush = Brush.linearGradient(
@@ -133,10 +133,9 @@ fun TrackRowSkeleton(
 
 /**
  * Layout-matched skeleton for HomeScreen:
- * - Rounded 245.dp hero card box (RoundedCornerShape(24.dp), matching Vybe Flow)
- * - Section header shimmer bar + horizontal track card boxes (RoundedCornerShape(16.dp))
- * - Circular artist placeholders for Artists for you
- * - Mix card boxes (RoundedCornerShape(16.dp))
+ * - Grouped container stack geometry matching StatsScreen / LastWave styling
+ * - 26.dp top hero block + 6.dp pure-black seams + 8.dp stacked middle blocks + 26.dp bottom block
+ * - Pure monochrome dark charcoal (#121214 base with subtle #1F1F23 sweep, zero borders)
  */
 @Composable
 fun HomeScreenSkeleton(
@@ -153,141 +152,217 @@ fun HomeScreenSkeleton(
             top = statusBarTop + 64.dp,
             bottom = contentPadding.calculateBottomPadding() + 24.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // 1. Full-width rounded hero card box matching Vybe Flow
+        // 0. Greeting & Date shimmer (on pure #000000 black)
         item {
-            VybeSkeletonBox(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(245.dp)
-                    .padding(horizontal = 12.dp),
-                shape = RoundedCornerShape(24.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VybeSkeletonBox(
+                    modifier = Modifier
+                        .width(160.dp)
+                        .height(28.dp),
+                    shape = RoundedCornerShape(6.dp)
+                )
+                VybeSkeletonBox(
+                    modifier = Modifier
+                        .width(110.dp)
+                        .height(12.dp),
+                    shape = RoundedCornerShape(4.dp)
+                )
+            }
+        }
+
+        // 1. Top Section Hero: Vybe Flow container (top 26.dp, bottom 8.dp)
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
+                    .background(Color(0xFF121214))
+                    .padding(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        VybeSkeletonBox(
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(22.dp),
+                            shape = RoundedCornerShape(50)
+                        )
+                        VybeSkeletonBox(
+                            modifier = Modifier
+                                .width(140.dp)
+                                .height(26.dp),
+                            shape = RoundedCornerShape(6.dp)
+                        )
+                        VybeSkeletonBox(
+                            modifier = Modifier
+                                .width(220.dp)
+                                .height(14.dp),
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                    }
+                    VybeSkeletonBox(
+                        modifier = Modifier
+                            .width(90.dp)
+                            .height(44.dp),
+                        shape = CircleShape
+                    )
+                }
+            }
+        }
+
+        // 2. Middle Section 1: Quick picks (8.dp)
+        item {
+            ShimmerGroupedSection(
+                shape = RoundedCornerShape(8.dp),
+                cardWidth = 156.dp,
+                cardHeight = 156.dp
             )
         }
 
-        // 2. Section 1: Quick picks
+        // 3. Middle Section 2: Fresh finds (8.dp)
         item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ShimmerGroupedSection(
+                shape = RoundedCornerShape(8.dp),
+                cardWidth = 156.dp,
+                cardHeight = 156.dp
+            )
+        }
+
+        // 4. Middle Section 3: Jump back in (8.dp)
+        item {
+            ShimmerGroupedSection(
+                shape = RoundedCornerShape(8.dp),
+                cardWidth = 156.dp,
+                cardHeight = 156.dp
+            )
+        }
+
+        // 5. Middle Section 4: Artists for you (8.dp, circular placeholders)
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF121214))
+                    .padding(top = 16.dp, bottom = 18.dp)
             ) {
-                VybeSkeletonBox(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .width(140.dp)
-                        .height(20.dp),
-                    shape = RoundedCornerShape(6.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(4) {
-                        Column(
-                            modifier = Modifier.width(156.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            VybeSkeletonBox(
-                                modifier = Modifier
-                                    .size(156.dp),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            VybeSkeletonBox(
-                                modifier = Modifier
-                                    .width(110.dp)
-                                    .height(13.dp),
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                            VybeSkeletonBox(
-                                modifier = Modifier
-                                    .width(72.dp)
-                                    .height(10.dp),
-                                shape = RoundedCornerShape(4.dp)
-                            )
+                    VybeSkeletonBox(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .width(130.dp)
+                            .height(20.dp),
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(5) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                VybeSkeletonBox(
+                                    modifier = Modifier.size(130.dp),
+                                    shape = CircleShape
+                                )
+                                VybeSkeletonBox(
+                                    modifier = Modifier
+                                        .width(76.dp)
+                                        .height(13.dp),
+                                    shape = RoundedCornerShape(4.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 3. Section 2: Artists for you (circular placeholders)
+        // 6. Bottom Section: New releases (top 8.dp, bottom 26.dp)
         item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                VybeSkeletonBox(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .width(130.dp)
-                        .height(20.dp),
-                    shape = RoundedCornerShape(6.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(5) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            VybeSkeletonBox(
-                                modifier = Modifier.size(82.dp),
-                                shape = CircleShape
-                            )
-                            VybeSkeletonBox(
-                                modifier = Modifier
-                                    .width(64.dp)
-                                    .height(11.dp),
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            ShimmerGroupedSection(
+                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 26.dp, bottomEnd = 26.dp),
+                cardWidth = 156.dp,
+                cardHeight = 156.dp
+            )
         }
 
-        // 4. Section 3: Mixes to explore
         item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Spacer(modifier = Modifier.height(140.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShimmerGroupedSection(
+    shape: Shape,
+    cardWidth: androidx.compose.ui.unit.Dp = 156.dp,
+    cardHeight: androidx.compose.ui.unit.Dp = 156.dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clip(shape)
+            .background(Color(0xFF121214))
+            .padding(top = 16.dp, bottom = 18.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            VybeSkeletonBox(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .width(140.dp)
+                    .height(20.dp),
+                shape = RoundedCornerShape(6.dp)
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                VybeSkeletonBox(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .width(150.dp)
-                        .height(20.dp),
-                    shape = RoundedCornerShape(6.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    items(3) {
-                        Column(
-                            modifier = Modifier.width(156.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            VybeSkeletonBox(
-                                modifier = Modifier.size(156.dp),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            VybeSkeletonBox(
-                                modifier = Modifier
-                                    .width(120.dp)
-                                    .height(13.dp),
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                            VybeSkeletonBox(
-                                modifier = Modifier
-                                    .width(80.dp)
-                                    .height(10.dp),
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                        }
+                items(4) {
+                    Column(
+                        modifier = Modifier.width(cardWidth),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VybeSkeletonBox(
+                            modifier = Modifier.size(cardWidth, cardHeight),
+                            shape = RoundedCornerShape(13.dp)
+                        )
+                        VybeSkeletonBox(
+                            modifier = Modifier
+                                .width(cardWidth * 0.7f)
+                                .height(13.dp),
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                        VybeSkeletonBox(
+                            modifier = Modifier
+                                .width(cardWidth * 0.45f)
+                                .height(10.dp),
+                            shape = RoundedCornerShape(4.dp)
+                        )
                     }
                 }
             }
