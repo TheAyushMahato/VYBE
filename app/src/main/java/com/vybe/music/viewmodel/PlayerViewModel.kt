@@ -50,6 +50,7 @@ import com.vybe.music.data.audio.VideoStreamResult
 import com.vybe.music.data.audio.VybeMediaCache
 import com.vybe.music.data.audio.YouTubeAudioExtractor
 import com.vybe.music.data.audio.YouTubeVideoExtractor
+import com.vybe.music.model.ArtistSummary
 import com.vybe.music.data.repository.ArtistRepository
 import com.vybe.music.data.repository.GlobalChartRepository
 import com.vybe.music.data.repository.LyricsRepository
@@ -350,6 +351,11 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _top5DailyTracks = MutableStateFlow<List<Track>>(emptyList())
     val top5DailyTracks: StateFlow<List<Track>> = _top5DailyTracks.asStateFlow()
 
+    private val _spotlightArtists = MutableStateFlow<List<ArtistSummary>>(
+        localMusicStorage.getCachedSpotlightArtists() ?: ArtistRepository.getInitialSpotlightArtists()
+    )
+    val spotlightArtists: StateFlow<List<ArtistSummary>> = _spotlightArtists.asStateFlow()
+
     private val _quickPicks = MutableStateFlow<List<Track>>(emptyList())
     val quickPicks: StateFlow<List<Track>> = _quickPicks.asStateFlow()
 
@@ -454,6 +460,7 @@ class PlayerViewModel @JvmOverloads constructor(
         localMusicStorage.purgeInvalidArtistCaches()
         initializeMediaController()
         loadGlobalTop5Daily(forceRefresh = false)
+        loadSpotlightArtists(forceRefresh = false)
         loadTrendingTracks()
         generatePersonalizedFeed()
         loadAlbumsForYou(forceRefresh = false)
@@ -1194,8 +1201,27 @@ class PlayerViewModel @JvmOverloads constructor(
         }
     }
 
+    fun loadSpotlightArtists(forceRefresh: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val artists = ArtistRepository.getTopGlobalTrendingArtists(
+                    storage = localMusicStorage,
+                    musicRepository = musicRepository,
+                    forceRefresh = forceRefresh
+                )
+                if (artists.isNotEmpty()) {
+                    _spotlightArtists.value = artists
+                    Log.d("PlayerViewModel", "Loaded ${artists.size} artists into Spotlight StateFlow")
+                }
+            } catch (e: Exception) {
+                Log.w("PlayerViewModel", "Failed to load Spotlight Artists: ${e.message}")
+            }
+        }
+    }
+
     fun refreshRecommendations() {
         loadGlobalTop5Daily(forceRefresh = true)
+        loadSpotlightArtists(forceRefresh = true)
         loadTrendingTracks(forceRefresh = true)
         generatePersonalizedFeed()
         loadAlbumsForYou(forceRefresh = true)
@@ -1210,6 +1236,7 @@ class PlayerViewModel @JvmOverloads constructor(
                     offlineDownloadManager.reconcileWithMediaStore()
                     withTimeout(10_000L) {
                         loadGlobalTop5Daily(forceRefresh = true)
+                        loadSpotlightArtists(forceRefresh = true)
                         loadTrendingTracks(forceRefresh = true)
                         generatePersonalizedFeed()
                         loadAlbumsForYou(forceRefresh = true)

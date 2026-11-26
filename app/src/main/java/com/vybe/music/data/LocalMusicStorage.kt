@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.vybe.music.model.ArtistSeed
+import com.vybe.music.model.ArtistSummary
 import com.vybe.music.model.CustomPlaylist
 import com.vybe.music.model.Track
 import com.vybe.music.data.repository.ArtistRepository
@@ -534,6 +535,38 @@ class LocalMusicStorage(
         prefs.edit()
             .putString("cached_trending_tracks", json)
             .putLong("trending_cache_timestamp", System.currentTimeMillis())
+            .apply()
+    }
+
+    // ── Dedicated 24-Hour Top 5 Global Trending Artists Cache ──
+    fun getCachedSpotlightArtists(): List<ArtistSummary>? {
+        val timestamp = prefs.getLong("spotlight_artists_timestamp", 0L)
+        val now = System.currentTimeMillis()
+        val age = now - timestamp
+        // 24-hour TTL: 24 * 60 * 60 * 1000L
+        if (age > 24 * 3600 * 1000L || age < 0L) {
+            return null
+        }
+        val json = prefs.getString("cached_spotlight_artists", null) ?: return null
+        return try {
+            val type = object : TypeToken<List<ArtistSummary>>() {}.type
+            val list = gson.fromJson<List<ArtistSummary>>(json, type)
+            if (!list.isNullOrEmpty() && list.size >= 5 && list.all { ArtistRepository.isValidArtistImageUrl(it.imageUrl) }) {
+                list
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun saveCachedSpotlightArtists(artists: List<ArtistSummary>) {
+        if (artists.isEmpty()) return
+        val json = gson.toJson(artists)
+        prefs.edit()
+            .putString("cached_spotlight_artists", json)
+            .putLong("spotlight_artists_timestamp", System.currentTimeMillis())
             .apply()
     }
 

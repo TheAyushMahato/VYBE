@@ -127,7 +127,7 @@ data class SpotlightArtist(
     val genre: String
 )
 
-val spotlightArtists = listOf(
+val curatedHomeArtists = listOf(
     SpotlightArtist(
         name = "Arijit Singh",
         imageUrl = "https://c.saavncdn.com/artists/Arijit_Singh_500x500.jpg",
@@ -228,6 +228,7 @@ fun HomeScreen(
     isPlaying: Boolean,
     trendingTracks: List<Track>,
     top5DailyTracks: List<Track> = emptyList(),
+    spotlightArtists: List<ArtistSummary> = emptyList(),
     quickPicks: List<Track> = emptyList(),
     freshFinds: List<Track> = emptyList(),
     albumsForYou: List<EditorialAlbum> = emptyList(),
@@ -290,43 +291,12 @@ fun HomeScreen(
         TrackUtils.deduplicateTracks(combined, favoriteTrackIds)
     }
 
-    // Dynamic spotlight candidate artists: verified catalog blended with live trending artists
-    val spotlightCandidates = remember(trendingTracks) {
-        val catalog = ArtistRepository.verifiedCatalog.map { summary ->
-            if (!ArtistRepository.isValidArtistImageUrl(summary.imageUrl)) {
-                val fallbackTrack = trendingTracks.firstOrNull { it.artist.contains(summary.name, ignoreCase = true) && it.artworkUrl.isNotBlank() }
-                summary.copy(imageUrl = fallbackTrack?.artworkUrl ?: summary.imageUrl)
-            } else summary
-        }
-        val dynamicNames = trendingTracks.map { it.artist }.distinct().take(6)
-        val dynamicSummaries = dynamicNames.mapNotNull { artistName ->
-            val track = trendingTracks.firstOrNull { it.artist == artistName && it.artworkUrl.isNotBlank() }
-            val summary = ArtistRepository.findVerifiedSummary(artistName)
-            val pic = summary?.imageUrl?.takeIf { ArtistRepository.isValidArtistImageUrl(it) }
-                ?: track?.artworkUrl
-            if (pic != null) {
-                ArtistSummary(
-                    name = artistName,
-                    imageUrl = pic,
-                    genre = summary?.genre ?: "Trending Artist",
-                    topTrackTitle = summary?.topTrackTitle?.ifBlank { null } ?: track?.title ?: "Popular Hits"
-                )
-            } else null
-        }
-        (catalog + dynamicSummaries).distinctBy { it.name.lowercase().trim() }
-    }
-
-    // Auto-rotation state: random/fresh artist on initial mount / app reopen, then rotates every 12 seconds
-    var currentSpotlightIndex by rememberSaveable {
-        val initialSize = ArtistRepository.verifiedCatalog.size
-        mutableIntStateOf(if (initialSize > 0) (0 until initialSize).random() else 0)
-    }
-
-    LaunchedEffect(spotlightCandidates.size) {
-        if (spotlightCandidates.isEmpty()) return@LaunchedEffect
-        while (isActive) {
-            delay(12000L)
-            currentSpotlightIndex = (currentSpotlightIndex + 1) % spotlightCandidates.size
+    // Top 5 Global Trending Artists for Spotlight Pager (refreshed every 24h, guaranteed high-res images)
+    val activeSpotlightArtists = remember(spotlightArtists) {
+        if (spotlightArtists.isNotEmpty()) {
+            spotlightArtists.take(5)
+        } else {
+            ArtistRepository.getInitialSpotlightArtists()
         }
     }
 
@@ -473,7 +443,7 @@ fun HomeScreen(
                 ?: "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg"
             list.add(SpotlightArtist(name = artistName, imageUrl = validPic, genre = summary?.genre ?: "Contemporary Pop"))
         }
-        for (sa in spotlightArtists) {
+        for (sa in curatedHomeArtists) {
             if (list.none { it.name.equals(sa.name, ignoreCase = true) }) {
                 val validPic = sa.imageUrl.takeIf { ArtistRepository.isValidArtistImageUrl(it) }
                     ?: allTracks.firstOrNull { it.artist.contains(sa.name, ignoreCase = true) && it.artworkUrl.isNotBlank() }?.artworkUrl
@@ -788,28 +758,17 @@ fun HomeScreen(
                 }
             }
 
-            // ── Artist Spotlight Card (Auto-Rotating) ────
+            // ── Artist Spotlight Card (Swipeable Top 5 Global Trending Pager) ────
             item(key = "home_spotlight") {
-                val activeSpotlight = spotlightCandidates.getOrNull(
-                    if (spotlightCandidates.isNotEmpty()) currentSpotlightIndex % spotlightCandidates.size else 0
+                ArtistSpotlightCard(
+                    artists = activeSpotlightArtists,
+                    onPlayArtistClick = { artist -> onOpenArtistDetail(artist.name, true) },
+                    onViewArtistClick = { artist -> onOpenArtistDetail(artist.name, false) },
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
                 )
-                if (activeSpotlight != null) {
-                    Crossfade(
-                        targetState = activeSpotlight,
-                        animationSpec = tween(durationMillis = 600),
-                        label = "spotlight_crossfade"
-                    ) { artistSummary ->
-                        ArtistSpotlightCard(
-                            summary = artistSummary,
-                            onPlayArtistClick = { onOpenArtistDetail(artistSummary.name, true) },
-                            onViewArtistClick = { onOpenArtistDetail(artistSummary.name, false) },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                        )
-                    }
-                }
             }
 
             // ── Section 5: Artists for you ────

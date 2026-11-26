@@ -3,6 +3,7 @@ package com.vybe.music.data.repository
 import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonObject
+import com.vybe.music.data.LocalMusicStorage
 import com.vybe.music.model.ArtistAlbum
 import com.vybe.music.model.ArtistDetail
 import com.vybe.music.model.ArtistSummary
@@ -267,6 +268,149 @@ object ArtistRepository {
             topTrackTitle = "Mann Bharryaa"
         )
     )
+
+    fun getInitialSpotlightArtists(): List<ArtistSummary> {
+        return listOf(
+            ArtistSummary(
+                name = "The Weeknd",
+                imageUrl = "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg",
+                genre = "R&B / Synthwave",
+                topTrackTitle = "One Of The Girls"
+            ),
+            ArtistSummary(
+                name = "Dua Lipa",
+                imageUrl = "https://c.saavncdn.com/artists/Dua_Lipa_004_20231120090922_500x500.jpg",
+                genre = "Nu-Disco / Pop",
+                topTrackTitle = "Levitating"
+            ),
+            ArtistSummary(
+                name = "Taylor Swift",
+                imageUrl = "https://c.saavncdn.com/artists/Taylor_Swift_500x500.jpg",
+                genre = "Pop / Singer-Songwriter",
+                topTrackTitle = "Cruel Summer"
+            ),
+            ArtistSummary(
+                name = "Billie Eilish",
+                imageUrl = "https://c.saavncdn.com/artists/Billie_Eilish_004_20240520063200_500x500.jpg",
+                genre = "Alt-Pop / Indie",
+                topTrackTitle = "Birds of a Feather"
+            ),
+            ArtistSummary(
+                name = "Bruno Mars",
+                imageUrl = "https://cdn-images.dzcdn.net/images/artist/90f0b5b11df4f87ee878f38569b5995b/500x500-000000-80-0-0.jpg",
+                genre = "Pop / Funk / R&B",
+                topTrackTitle = "That's What I Like"
+            )
+        )
+    }
+
+    suspend fun getTopGlobalTrendingArtists(
+        storage: LocalMusicStorage? = null,
+        musicRepository: MusicRepository? = null,
+        forceRefresh: Boolean = false
+    ): List<ArtistSummary> = withContext(Dispatchers.IO) {
+        // 1. Check 24-hour local storage cache
+        if (!forceRefresh && storage != null) {
+            val cached = storage.getCachedSpotlightArtists()
+            if (!cached.isNullOrEmpty() && cached.size >= 5) {
+                Log.d(TAG, "Loaded 5 Global Spotlight Artists from 24-hr cache: ${cached.map { it.name }}")
+                return@withContext cached
+            }
+        }
+
+        val resolved = mutableListOf<ArtistSummary>()
+
+        // 2. Fetch live Deezer Global Artists Chart (limit 15 so we have plenty of candidates to filter for high-res images)
+        try {
+            val chartUrl = "https://api.deezer.com/chart/0/artists?limit=15"
+            val request = Request.Builder()
+                .url(chartUrl)
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+
+            val responseBody = httpClient.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+
+            if (!responseBody.isNullOrBlank()) {
+                val json = gson.fromJson(responseBody, JsonObject::class.java)
+                val data = json.getAsJsonArray("data")
+                if (data != null) {
+                    for (elem in data) {
+                        if (resolved.size >= 5) break
+                        if (!elem.isJsonObject) continue
+                        val obj = elem.asJsonObject
+                        val name = obj.get("name")?.asString?.trim() ?: continue
+                        if (name.isBlank()) continue
+
+                        // Extract high-res picture URL (picture_xl -> picture_big -> picture_medium)
+                        val picXl = obj.get("picture_xl")?.asString
+                        val picBig = obj.get("picture_big")?.asString
+                        val picMed = obj.get("picture_medium")?.asString
+                        val directPic = listOfNotNull(picXl, picBig, picMed).firstOrNull { isValidArtistImageUrl(it) }
+
+                        val catalogMatch = findVerifiedSummary(name)
+                        val verifiedPic = catalogMatch?.imageUrl?.takeIf { isValidArtistImageUrl(it) }
+                            ?: directPic
+
+                        if (verifiedPic == null || !isValidArtistImageUrl(verifiedPic)) {
+                            continue
+                        }
+
+                        var topTitle = catalogMatch?.topTrackTitle.orEmpty()
+                        var topArtwork: String? = catalogMatch?.topTrackArtworkUrl
+
+                        if (topTitle.isBlank() && musicRepository != null) {
+                            try {
+                                val tracks = musicRepository.getArtistTracks(name).getOrNull()
+                                val first = tracks?.firstOrNull()
+                                if (first != null) {
+                                    topTitle = first.title
+                                    topArtwork = first.artworkUrl.takeIf { it.isNotBlank() }
+                                }
+                            } catch (_: Exception) {}
+                        }
+
+                        if (topTitle.isBlank()) {
+                            topTitle = "Popular Hits"
+                        }
+
+                        val genre = catalogMatch?.genre ?: "Global Trending"
+
+                        resolved.add(
+                            ArtistSummary(
+                                name = name,
+                                imageUrl = verifiedPic,
+                                genre = genre,
+                                topTrackTitle = topTitle,
+                                topTrackArtworkUrl = topArtwork
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch live Deezer Global Artists Chart: ${e.message}")
+        }
+
+        // 3. Fallback to verified catalog if fewer than 5 valid artists were found
+        if (resolved.size < 5) {
+            for (artist in getInitialSpotlightArtists()) {
+                if (resolved.size >= 5) break
+                if (resolved.none { it.name.equals(artist.name, ignoreCase = true) }) {
+                    resolved.add(artist)
+                }
+            }
+        }
+
+        val top5 = resolved.take(5)
+        if (top5.isNotEmpty() && storage != null) {
+            storage.saveCachedSpotlightArtists(top5)
+            Log.i(TAG, "Successfully cached Top 5 Global Trending Artists for 24h: ${top5.map { it.name }}")
+        }
+
+        top5.ifEmpty { getInitialSpotlightArtists() }
+    }
 
     suspend fun searchArtists(query: String): List<CuratedArtist> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()

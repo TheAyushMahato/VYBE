@@ -1,5 +1,10 @@
 package com.vybe.music.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -22,7 +29,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,37 +49,54 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.vybe.music.model.ArtistSummary
 import com.vybe.music.data.repository.ArtistRepository
+import com.vybe.music.model.ArtistSummary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
- * Reusable Artist Spotlight Card matching a sleek, borderless, high-contrast Apple/LastWave aesthetic.
+ * Reusable Artist Spotlight Card featuring the Top 5 Global Trending Artists.
  *
  * Features:
- * - RoundedCornerShape(28.dp) card, base background #111111, zero outer border.
- * - Sharp / unblurred artist backdrop (0.dp blur) in the top 65% at alpha = 0.42f,
- *   covered by a smooth vertical gradient fading into solid #111111 at 0.62f to 1.0f.
- * - Clean borderless CircleShape ARTIST SPOTLIGHT badge with monochrome white sparkle icon.
- * - 82.dp borderless circular artist photo + 27.sp bold artist name + MusicNote track subtitle.
+ * - Smooth Compose HorizontalPager holding 5 Global Trending Artists so users can swipe naturally.
+ * - Minimal, borderless 5-dot indicator row at the top-right (active dot pure white, inactive subtle 0.25f white).
+ * - Calm 15-second auto-advance that immediately pauses/resets when the user drags/interacts (pagerState.isScrollInProgress).
+ * - Smart avatar & backdrop fallback chain:
+ *     1. Primary: verified high-resolution artist portrait.
+ *     2. Secondary: featured top track artwork.
+ *     3. Final graceful fallback: #1C1C1E circle with crisp white artist initials (zero blank grey circles).
  * - Chunky 52.dp borderless action pills (#E2E2E2 ▶ Artist and #1D1D1D View artist).
+ * - Pure AMOLED dark aesthetic (#121214 container, zero outer border or strokes).
  */
 @Composable
 fun ArtistSpotlightCard(
-    artistName: String,
-    imageUrl: String,
-    topTrackTitle: String = "Popular Hits",
-    onPlayArtistClick: () -> Unit,
-    onViewArtistClick: () -> Unit,
+    artists: List<ArtistSummary>,
+    onPlayArtistClick: (ArtistSummary) -> Unit,
+    onViewArtistClick: (ArtistSummary) -> Unit,
     shape: Shape = RoundedCornerShape(8.dp),
     modifier: Modifier = Modifier
 ) {
-    val validImageUrl = remember(imageUrl, artistName) {
-        if (ArtistRepository.isValidArtistImageUrl(imageUrl)) {
-            imageUrl
-        } else {
-            val verified = ArtistRepository.findVerifiedSummary(artistName)?.imageUrl
-            if (ArtistRepository.isValidArtistImageUrl(verified)) verified!!
-            else "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg"
+    if (artists.isEmpty()) return
+
+    val displayArtists = remember(artists) {
+        if (artists.size >= 5) artists.take(5)
+        else (artists + ArtistRepository.getInitialSpotlightArtists()).distinctBy { it.name.lowercase() }.take(5)
+    }
+
+    val pagerState = rememberPagerState(pageCount = { displayArtists.size })
+
+    // Calm 15-second auto-advance, immediately paused/reset whenever the user interacts
+    LaunchedEffect(pagerState, displayArtists.size) {
+        if (displayArtists.size <= 1) return@LaunchedEffect
+        while (isActive) {
+            delay(15_000L)
+            if (!pagerState.isScrollInProgress) {
+                val nextPage = (pagerState.currentPage + 1) % displayArtists.size
+                pagerState.animateScrollToPage(
+                    nextPage,
+                    animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing)
+                )
+            }
         }
     }
 
@@ -79,22 +107,104 @@ fun ArtistSpotlightCard(
             .clip(shape)
             .background(Color(0xFF121214))
     ) {
-        // ── Background: Sharp dimmed artist backdrop (top 65%, NO blur) ─────
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.65f)
-                .graphicsLayer { alpha = 0.42f }
-        ) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(validImageUrl)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val artist = displayArtists.getOrElse(page) { displayArtists[0] }
+            ArtistSpotlightSlide(
+                artist = artist,
+                onPlayArtistClick = { onPlayArtistClick(artist) },
+                onViewArtistClick = { onViewArtistClick(artist) }
             )
+        }
+
+        // ── Top-Right: Minimal Borderless 5-Dot Indicator Row ──────────────────
+        if (displayArtists.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 22.dp, end = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(displayArtists.size) { index ->
+                    val isSelected = pagerState.currentPage == index
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (isSelected) 14.dp else 5.dp,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "spotlight_dot_width"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .height(5.dp)
+                            .width(dotWidth)
+                            .clip(CircleShape)
+                            .background(if (isSelected) Color.White else Color.White.copy(alpha = 0.25f))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistSpotlightSlide(
+    artist: ArtistSummary,
+    onPlayArtistClick: () -> Unit,
+    onViewArtistClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var isImageError by remember(artist.name, artist.imageUrl) { mutableStateOf(false) }
+
+    // Smart fallback chain:
+    // 1. Primary: artist.imageUrl
+    // 2. Secondary fallback: topTrackArtworkUrl
+    // 3. Graceful initials fallback rendered inside avatar Box
+    val effectiveAvatarUrl = remember(artist.imageUrl, artist.topTrackArtworkUrl, isImageError) {
+        if (!isImageError && ArtistRepository.isValidArtistImageUrl(artist.imageUrl)) {
+            artist.imageUrl
+        } else if (!artist.topTrackArtworkUrl.isNullOrBlank()) {
+            artist.topTrackArtworkUrl
+        } else if (ArtistRepository.isValidArtistImageUrl(artist.imageUrl)) {
+            artist.imageUrl
+        } else {
+            ""
+        }
+    }
+
+    val backdropUrl = remember(artist.imageUrl, artist.topTrackArtworkUrl) {
+        if (ArtistRepository.isValidArtistImageUrl(artist.imageUrl)) {
+            artist.imageUrl
+        } else if (!artist.topTrackArtworkUrl.isNullOrBlank()) {
+            artist.topTrackArtworkUrl
+        } else {
+            artist.imageUrl
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // ── Background: Sharp dimmed artist backdrop (top 65%, NO blur) ─────
+        if (backdropUrl.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.65f)
+                    .graphicsLayer { alpha = 0.42f }
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(backdropUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         // ── Smooth vertical gradient fading into solid #121214 at 0.62f to 1.0f ──
@@ -152,17 +262,36 @@ fun ArtistSpotlightCard(
                     modifier = Modifier
                         .size(82.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1E1E1E))
+                        .background(Color(0xFF1C1C1E)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(validImageUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = artistName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    // Final graceful fallback (while loading/offline): clean crisp artist initials
+                    Text(
+                        text = getArtistInitials(artist.name),
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold
                     )
+
+                    // Primary (1) & Secondary Artwork (2) via AsyncImage
+                    if (effectiveAvatarUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(effectiveAvatarUrl)
+                                .crossfade(true)
+                                .listener(
+                                    onError = { _, _ ->
+                                        if (!isImageError && !artist.topTrackArtworkUrl.isNullOrBlank()) {
+                                            isImageError = true
+                                        }
+                                    }
+                                )
+                                .build(),
+                            contentDescription = artist.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(16.dp))
@@ -170,7 +299,7 @@ fun ArtistSpotlightCard(
                 // Artist Name + Top Track Subtitle
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = artistName,
+                        text = artist.name,
                         color = Color.White,
                         fontSize = 27.sp,
                         fontWeight = FontWeight.Bold,
@@ -189,7 +318,7 @@ fun ArtistSpotlightCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = topTrackTitle,
+                            text = artist.topTrackTitle.ifBlank { artist.genre },
                             color = Color.White.copy(alpha = 0.72f),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Normal,
@@ -260,6 +389,16 @@ fun ArtistSpotlightCard(
     }
 }
 
+private fun getArtistInitials(name: String): String {
+    val clean = name.trim().replace(Regex("""\([^)]*\)"""), "").replace(Regex("""\[[^]]*]"""), "").trim()
+    val parts = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+    return when {
+        parts.isEmpty() -> "A"
+        parts.size == 1 -> parts[0].take(2).uppercase()
+        else -> "${parts[0].first().uppercase()}${parts[1].first().uppercase()}"
+    }
+}
+
 @Composable
 fun ArtistSpotlightCard(
     summary: ArtistSummary,
@@ -269,9 +408,32 @@ fun ArtistSpotlightCard(
     modifier: Modifier = Modifier
 ) {
     ArtistSpotlightCard(
-        artistName = summary.name,
-        imageUrl = summary.imageUrl,
-        topTrackTitle = summary.topTrackTitle.ifBlank { summary.genre },
+        artists = listOf(summary),
+        onPlayArtistClick = { onPlayArtistClick() },
+        onViewArtistClick = { onViewArtistClick() },
+        shape = shape,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun ArtistSpotlightCard(
+    artistName: String,
+    imageUrl: String,
+    topTrackTitle: String = "Popular Hits",
+    topTrackArtworkUrl: String? = null,
+    onPlayArtistClick: () -> Unit,
+    onViewArtistClick: () -> Unit,
+    shape: Shape = RoundedCornerShape(8.dp),
+    modifier: Modifier = Modifier
+) {
+    ArtistSpotlightCard(
+        summary = ArtistSummary(
+            name = artistName,
+            imageUrl = imageUrl,
+            topTrackTitle = topTrackTitle,
+            topTrackArtworkUrl = topTrackArtworkUrl
+        ),
         onPlayArtistClick = onPlayArtistClick,
         onViewArtistClick = onViewArtistClick,
         shape = shape,

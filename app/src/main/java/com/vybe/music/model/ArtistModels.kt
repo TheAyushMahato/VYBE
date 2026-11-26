@@ -48,7 +48,8 @@ data class ArtistSummary(
     val imageUrl: String,
     val genre: String = "Pop / Contemporary",
     val topTrackTitle: String = "",
-    val browseId: String? = null
+    val browseId: String? = null,
+    val topTrackArtworkUrl: String? = null
 )
 
 data class ArtistSeed(

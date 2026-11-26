@@ -109,6 +109,7 @@ fun MainScreen(
     val isSearching by viewModel.isSearching.collectAsState()
     val trendingTracks by viewModel.trendingTracks.collectAsState()
     val top5DailyTracks by viewModel.top5DailyTracks.collectAsState()
+    val spotlightArtists by viewModel.spotlightArtists.collectAsState()
     val quickPicks by viewModel.quickPicks.collectAsState()
     val freshFinds by viewModel.freshFinds.collectAsState()
     val dynamicColor by viewModel.dynamicColor.collectAsState()
@@ -387,6 +388,7 @@ fun MainScreen(
                                 isPlaying = isPlaying,
                                 trendingTracks = trendingTracks,
                                 top5DailyTracks = top5DailyTracks,
+                                spotlightArtists = spotlightArtists,
                                 quickPicks = quickPicks,
                                 freshFinds = freshFinds,
                                 albumsForYou = albumsForYou,
