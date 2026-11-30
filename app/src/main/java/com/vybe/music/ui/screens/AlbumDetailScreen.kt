@@ -24,18 +24,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,11 +72,14 @@ fun AlbumDetailScreen(
     onPlayAllClick: (List<Track>, Boolean) -> Unit,
     onTrackClick: (Track, List<Track>) -> Unit,
     onArtistClick: (String) -> Unit,
+    onTrackOptionClick: (Track) -> Unit = {},
+    onAddToQueue: (List<Track>) -> Unit = {},
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    var showHeaderOptions by remember { mutableStateOf(false) }
 
     val showStickyHeader by remember {
         derivedStateOf {
@@ -168,7 +178,10 @@ fun AlbumDetailScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f)),
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .bouncyClickable(pressedScale = 0.88f) {
+                                    showHeaderOptions = true
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -352,10 +365,15 @@ fun AlbumDetailScreen(
                     )
                 }
 
-                itemsIndexed(tracks, key = { index, item -> "alb_tr_${item.id}_$index" }) { index, track ->
+                val displayTracks = tracks.distinctBy { it.id }
+                itemsIndexed(
+                    items = displayTracks,
+                    key = { _, item -> item.id },
+                    contentType = { _, _ -> "track_row" }
+                ) { index, track ->
                     val isFirst = index == 0
-                    val isLast = index == tracks.lastIndex
-                    val isSingle = tracks.size == 1
+                    val isLast = index == displayTracks.lastIndex
+                    val isSingle = displayTracks.size == 1
 
                     val cardShape = when {
                         isSingle -> RoundedCornerShape(24.dp)
@@ -367,19 +385,21 @@ fun AlbumDetailScreen(
                     val isCurrent = currentTrack?.id == track.id
                     val formatDuration = formatTrackDuration(track.durationMs)
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 2.dp)
                             .clip(cardShape)
                             .background(Color(0xFF141414))
-                            .bouncyClickable {
-                                onTrackClick(track, tracks)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 11.dp)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .bouncyClickable(pressedScale = 0.98f) {
+                                    onTrackClick(track, tracks)
+                                },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Track Number / Artwork
@@ -433,22 +453,27 @@ fun AlbumDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
 
-                            // 3-dots overflow button
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF262626)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Options",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        // 3-dots overflow button
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF262626))
+                                .bouncyClickable(pressedScale = 0.88f) {
+                                    onTrackOptionClick(track)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Options",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -560,6 +585,169 @@ fun AlbumDetailScreen(
                 }
             }
         }
+
+        if (showHeaderOptions && albumDetail != null) {
+            AlbumHeaderOptionsSheet(
+                show = true,
+                onDismiss = { showHeaderOptions = false },
+                albumDetail = albumDetail,
+                onPlayAll = { shuffle ->
+                    showHeaderOptions = false
+                    onPlayAllClick(albumDetail.tracks, shuffle)
+                },
+                onAddToQueue = {
+                    showHeaderOptions = false
+                    onAddToQueue(albumDetail.tracks)
+                },
+                onGoToArtist = {
+                    showHeaderOptions = false
+                    onArtistClick(albumDetail.artist)
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlbumHeaderOptionsSheet(
+    show: Boolean,
+    onDismiss: () -> Unit,
+    albumDetail: AlbumDetail,
+    onPlayAll: (Boolean) -> Unit,
+    onAddToQueue: () -> Unit,
+    onGoToArtist: () -> Unit
+) {
+    if (!show) return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF0E0E10),
+        scrimColor = Color.Black.copy(alpha = 0.70f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .size(width = 38.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.25f))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header: Artwork + Album Title + Subtitle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(albumDetail.artworkUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = albumDetail.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF222222))
+                )
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = albumDetail.title,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${albumDetail.artist} • ${albumDetail.tracks.size} songs",
+                        fontSize = 13.sp,
+                        color = Color(0xFF9E9E9E),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Actions in sleek #141414 surface
+            AlbumOptionActionRow(
+                icon = Icons.Rounded.PlayArrow,
+                title = "Play All",
+                onClick = { onPlayAll(false) }
+            )
+            AlbumOptionActionRow(
+                icon = Icons.Rounded.Shuffle,
+                title = "Shuffle Album",
+                onClick = { onPlayAll(true) }
+            )
+            AlbumOptionActionRow(
+                icon = Icons.AutoMirrored.Filled.QueueMusic,
+                title = "Add Album to Queue",
+                onClick = onAddToQueue
+            )
+            AlbumOptionActionRow(
+                icon = Icons.Rounded.Person,
+                title = "Go to Artist (${albumDetail.artist})",
+                onClick = onGoToArtist
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumOptionActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF141414))
+            .bouncyClickable(pressedScale = 0.96f, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF222222)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 

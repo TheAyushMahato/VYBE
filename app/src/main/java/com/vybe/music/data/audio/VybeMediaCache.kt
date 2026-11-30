@@ -13,9 +13,10 @@ import java.io.File
 @OptIn(UnstableApi::class)
 object VybeMediaCache {
     private const val TAG = "VybeMediaCache"
-    private const val CACHE_DIR = "vybe_media_cache_v3"
+    private const val CACHE_DIR = "vybe_media_cache_v4"
     private const val LEGACY_CACHE_DIR_V1 = "vybe_media_cache"
     private const val LEGACY_CACHE_DIR_V2 = "vybe_media_cache_v2"
+    private const val LEGACY_CACHE_DIR_V3 = "vybe_media_cache_v3"
     private const val MAX_CACHE_SIZE = 250L * 1024L * 1024L // 250 MB LRU disk cache
 
     @Volatile
@@ -27,15 +28,12 @@ object VybeMediaCache {
             instance ?: run {
                 // Safely purge legacy corrupt cache directories from prior builds
                 try {
-                    val legacyDir1 = File(context.cacheDir, LEGACY_CACHE_DIR_V1)
-                    if (legacyDir1.exists()) {
-                        legacyDir1.deleteRecursively()
-                        Log.i(TAG, "Purged legacy v1 media cache: ${legacyDir1.absolutePath}")
-                    }
-                    val legacyDir2 = File(context.cacheDir, LEGACY_CACHE_DIR_V2)
-                    if (legacyDir2.exists()) {
-                        legacyDir2.deleteRecursively()
-                        Log.i(TAG, "Purged legacy v2 media cache: ${legacyDir2.absolutePath}")
+                    listOf(LEGACY_CACHE_DIR_V1, LEGACY_CACHE_DIR_V2, LEGACY_CACHE_DIR_V3).forEach { legacyName ->
+                        val legacyDir = File(context.cacheDir, legacyName)
+                        if (legacyDir.exists()) {
+                            legacyDir.deleteRecursively()
+                            Log.i(TAG, "Purged legacy media cache: ${legacyDir.absolutePath}")
+                        }
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to purge legacy cache: ${e.message}")
@@ -83,5 +81,21 @@ object VybeMediaCache {
 
     fun isTrackCached(context: Context, trackId: String): Boolean {
         return isTrackFullyCached(context, trackId)
+    }
+
+    /**
+     * Evicts all cached spans for the given cacheKey from SimpleCache.
+     * Used when an HTTP 403 or corrupt stream occurs to ensure stale cached blocks
+     * never poison future playback attempts.
+     */
+    fun evictCacheKey(context: Context, cacheKey: String) {
+        if (cacheKey.isBlank()) return
+        try {
+            val cache = getInstance(context)
+            cache.removeResource(cacheKey)
+            Log.i(TAG, "Evicted cacheKey '$cacheKey' from SimpleCache")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to evict cacheKey '$cacheKey': ${e.message}")
+        }
     }
 }

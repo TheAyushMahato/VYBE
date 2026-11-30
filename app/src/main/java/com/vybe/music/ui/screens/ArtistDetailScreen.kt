@@ -33,12 +33,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,6 +87,7 @@ fun ArtistDetailScreen(
     onTrackClick: (Track, List<Track>) -> Unit,
     onArtistClick: (String) -> Unit,
     onAlbumClick: (browseId: String?, albumTitle: String, artistName: String, artworkUrl: String, year: String) -> Unit = { _, _, _, _, _ -> },
+    onTrackOptionClick: (Track) -> Unit = {},
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
@@ -91,6 +96,7 @@ fun ArtistDetailScreen(
 
     var isBioExpanded by remember { mutableStateOf(false) }
     var showAllSongs by remember { mutableStateOf(false) }
+    var showHeaderOptions by remember { mutableStateOf(false) }
 
     val topSongs = artistDetail?.topSongs ?: emptyList()
     val isCurrentArtistPlaying = isPlaying && currentTrack?.artist?.contains(artistName, ignoreCase = true) == true
@@ -191,7 +197,10 @@ fun ArtistDetailScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f)),
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .bouncyClickable(pressedScale = 0.88f) {
+                                    showHeaderOptions = true
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -403,9 +412,13 @@ fun ArtistDetailScreen(
                     )
                 }
 
-                val songsToDisplay = if (showAllSongs) topSongs else topSongs.take(5)
+                val songsToDisplay = (if (showAllSongs) topSongs else topSongs.take(5)).distinctBy { it.id }
 
-                itemsIndexed(songsToDisplay, key = { index, track -> "art_song_${track.id}_$index" }) { index, track ->
+                itemsIndexed(
+                    items = songsToDisplay,
+                    key = { _, track -> track.id },
+                    contentType = { _, _ -> "track_row" }
+                ) { index, track ->
                     val isFirst = index == 0
                     val isLast = index == songsToDisplay.lastIndex
                     val isSingle = songsToDisplay.size == 1
@@ -419,17 +432,19 @@ fun ArtistDetailScreen(
 
                     val isCurrent = currentTrack?.id == track.id
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 1.5.dp)
                             .clip(cardShape)
                             .background(Color(0xFF141414))
-                            .bouncyClickable { onTrackClick(track, topSongs) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .bouncyClickable(pressedScale = 0.98f) { onTrackClick(track, topSongs) },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             VybeTrackArtwork(
@@ -458,23 +473,27 @@ fun ArtistDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
 
-                            // 3-dots button
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF262626))
-                                    .clickable { /* options */ },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Options",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        // 3-dots button
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF262626))
+                                .bouncyClickable(pressedScale = 0.88f) {
+                                    onTrackOptionClick(track)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Options",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -805,5 +824,179 @@ fun ArtistDetailScreen(
                 }
             }
         }
+
+        if (showHeaderOptions) {
+            ArtistHeaderOptionsSheet(
+                show = true,
+                onDismiss = { showHeaderOptions = false },
+                artistName = artistName,
+                artistImageUrl = artistDetail?.imageUrl?.ifBlank { artistDetail.backdropUrl },
+                onPlayTopTracks = { shuffle ->
+                    showHeaderOptions = false
+                    if (topSongs.isNotEmpty()) {
+                        onPlayAllClick(topSongs, shuffle)
+                    }
+                },
+                onStartArtistRadio = {
+                    showHeaderOptions = false
+                    if (topSongs.isNotEmpty()) {
+                        onPlayAllClick(topSongs.shuffled(), false)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArtistHeaderOptionsSheet(
+    show: Boolean,
+    onDismiss: () -> Unit,
+    artistName: String,
+    artistImageUrl: String?,
+    onPlayTopTracks: (Boolean) -> Unit,
+    onStartArtistRadio: () -> Unit
+) {
+    if (!show) return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF0E0E10),
+        scrimColor = Color.Black.copy(alpha = 0.70f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .size(width = 38.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.25f))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header: Avatar + Artist Name + "Artist"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!artistImageUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(artistImageUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = artistName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF222222))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF222222)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = artistName,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Artist",
+                        fontSize = 13.sp,
+                        color = Color(0xFF9E9E9E)
+                    )
+                }
+            }
+
+            // Actions in sleek #141414 surface
+            ArtistOptionActionRow(
+                icon = Icons.Rounded.PlayArrow,
+                title = "Play Top Tracks",
+                onClick = { onPlayTopTracks(false) }
+            )
+            ArtistOptionActionRow(
+                icon = Icons.Rounded.Shuffle,
+                title = "Shuffle Artist",
+                onClick = { onPlayTopTracks(true) }
+            )
+            ArtistOptionActionRow(
+                icon = Icons.Rounded.Radio,
+                title = "Start Artist Radio",
+                onClick = onStartArtistRadio
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistOptionActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF141414))
+            .bouncyClickable(pressedScale = 0.96f, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF222222)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            modifier = Modifier.weight(1f)
+        )
     }
 }

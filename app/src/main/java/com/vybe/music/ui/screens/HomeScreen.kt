@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -64,6 +65,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import com.vybe.music.model.EditorialAlbum
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -252,11 +254,6 @@ fun HomeScreen(
     onPlayTracks: (List<Track>, Boolean) -> Unit = { _, _ -> },
     onOpenArtistDetail: (String, Boolean) -> Unit = { _, _ -> },
     onAlbumClick: (browseId: String?, albumTitle: String, artistName: String, artworkUrl: String, year: String) -> Unit = { _, _, _, _, _ -> },
-    onMoodSelect: (String) -> Unit = {},
-    onGenreClick: (String) -> Unit = {},
-    onLikedSongsQuickAccess: () -> Unit = {},
-    onDiscoverMixQuickAccess: () -> Unit = {},
-    onYourMixQuickAccess: () -> Unit = {},
     userPhotoUrl: String? = null,
     hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
@@ -302,7 +299,20 @@ fun HomeScreen(
 
     // Dynamic Vybe Flow Hero Artwork Selector (User's real taste + Curated iconic pool, zero BTS)
     val context = LocalContext.current
-    val dailyHeroPosterUrl = remember(likedTracks, artistTracks, top5DailyTracks, trendingTracks, heroRefreshKey) {
+    var launchRotationIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val prefs = context.getSharedPreferences("vybe_flow_hero", Context.MODE_PRIVATE)
+            if (prefs.getString("poster_url", "").orEmpty().lowercase().contains("bts")) {
+                prefs.edit().remove("poster_url").apply()
+            }
+            val launchCount = prefs.getInt("launch_rotation_counter", 0)
+            prefs.edit().putInt("launch_rotation_counter", launchCount + 1).apply()
+            launchRotationIndex = launchCount
+        }
+    }
+
+    val dailyHeroPosterUrl = remember(likedTracks, artistTracks, top5DailyTracks, trendingTracks, heroRefreshKey, launchRotationIndex) {
         val userTasteCovers = mutableListOf<String>()
 
         likedTracks.forEach { track ->
@@ -335,14 +345,7 @@ fun HomeScreen(
         val chosenIndex = if (heroRefreshKey > 0) {
             heroRefreshKey % pool.size
         } else {
-            val prefs = context.getSharedPreferences("vybe_flow_hero", Context.MODE_PRIVATE)
-            // Clear any stale cached BTS poster url
-            if (prefs.getString("poster_url", "").orEmpty().lowercase().contains("bts")) {
-                prefs.edit().remove("poster_url").apply()
-            }
-            val launchCount = prefs.getInt("launch_rotation_counter", 0)
-            prefs.edit().putInt("launch_rotation_counter", launchCount + 1).apply()
-            launchCount % pool.size
+            launchRotationIndex % pool.size
         }
 
         pool[chosenIndex.coerceIn(0, pool.size - 1)]
@@ -560,6 +563,18 @@ fun HomeScreen(
             if (pullState.distanceFraction < 0.5f) hapticFired = false
         }
 
+        val lazyListState = rememberLazyListState()
+        val showPinnedTitle by remember {
+            derivedStateOf {
+                lazyListState.firstVisibleItemIndex > 0 || lazyListState.firstVisibleItemScrollOffset > 80
+            }
+        }
+        val titleAlpha by animateFloatAsState(
+            targetValue = if (showPinnedTitle) 1f else 0f,
+            animationSpec = tween(durationMillis = 200),
+            label = "home_title_alpha"
+        )
+
         PullToRefreshBox(
             isRefreshing = isRefreshingHome,
             onRefresh = onRefreshHome,
@@ -578,6 +593,7 @@ fun HomeScreen(
             }
         ) {
         LazyColumn(
+            state = lazyListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = statusBarTop + 64.dp, // Below pinned header with status bar
@@ -587,7 +603,7 @@ fun HomeScreen(
         ) {
 
             // ── Dynamic Greeting & Date Row (on pure #000000 black) ────
-            item(key = "home_greeting") {
+            item(key = "home_greeting", contentType = "greeting") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -617,7 +633,7 @@ fun HomeScreen(
             }
 
             // ── Hero Container: Vybe Flow (top 26.dp, bottom 8.dp) ────
-            item(key = "home_vybe_flow") {
+            item(key = "home_vybe_flow", contentType = "vybe_flow") {
                 VybeFlowHeroCard(
                     artworkUrl = dailyHeroPosterUrl,
                     onPlayClick = {
@@ -633,7 +649,7 @@ fun HomeScreen(
             }
 
             // ── Section 1: Quick picks ────
-            item(key = "home_quick_picks") {
+            item(key = "home_quick_picks", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Quick picks",
                     subtitle = "Because you listen to ${selectedArtist.ifEmpty { "Arijit Singh" }}",
@@ -647,7 +663,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(quickPicksTracks, key = { "qp_${it.id}" }) { track ->
+                        items(quickPicksTracks, key = { "qp_${it.id}" }, contentType = { "track_card" }) { track ->
                             val isCurrent = currentTrack?.id == track.id
                             EditorialCard(
                                 artworkUrl = track.artworkUrl,
@@ -664,7 +680,7 @@ fun HomeScreen(
             }
 
             // ── Section 2: Fresh finds ────
-            item(key = "home_fresh_finds") {
+            item(key = "home_fresh_finds", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Fresh finds",
                     subtitle = "New tracks tailored to your rotation",
@@ -678,7 +694,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(freshFindsTracks, key = { "ff_${it.id}" }) { track ->
+                        items(freshFindsTracks, key = { "ff_${it.id}" }, contentType = { "track_card" }) { track ->
                             val isCurrent = currentTrack?.id == track.id
                             EditorialCard(
                                 artworkUrl = track.artworkUrl,
@@ -696,7 +712,7 @@ fun HomeScreen(
             }
 
             // ── Section 3: Jump back in ────
-            item(key = "home_jump_back_in") {
+            item(key = "home_jump_back_in", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Jump back in",
                     subtitle = "From your listening history",
@@ -708,7 +724,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(jumpBackInTracks, key = { "jbi_${it.id}" }) { track ->
+                        items(jumpBackInTracks, key = { "jbi_${it.id}" }, contentType = { "track_card" }) { track ->
                             val isCurrent = currentTrack?.id == track.id
                             EditorialCard(
                                 artworkUrl = track.artworkUrl,
@@ -725,7 +741,7 @@ fun HomeScreen(
             }
 
             // ── Section 4: Mixes to explore ────
-            item(key = "home_mixes") {
+            item(key = "home_mixes", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Mixes to explore",
                     subtitle = "Familiar favorites, fresh combinations...",
@@ -740,7 +756,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(mixes, key = { "mix_${it.title}" }) { mix ->
+                        items(mixes, key = { "mix_${it.title}" }, contentType = { "mix_card" }) { mix ->
                             val firstTrack = mix.tracks.firstOrNull() ?: allTracks.first()
                             val isCurrent = currentTrack?.id == firstTrack.id
                             EditorialCard(
@@ -759,7 +775,7 @@ fun HomeScreen(
             }
 
             // ── Artist Spotlight Card (Swipeable Top 5 Global Trending Pager) ────
-            item(key = "home_spotlight") {
+            item(key = "home_spotlight", contentType = "spotlight") {
                 ArtistSpotlightCard(
                     artists = activeSpotlightArtists,
                     onPlayArtistClick = { artist -> onOpenArtistDetail(artist.name, true) },
@@ -772,7 +788,7 @@ fun HomeScreen(
             }
 
             // ── Section 5: Artists for you ────
-            item(key = "home_artists_for_you") {
+            item(key = "home_artists_for_you", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Artists for you",
                     subtitle = "Verified artists • Tap card for profile, tap play for radio queue",
@@ -782,7 +798,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(homeArtistsForYou, key = { "art_${it.name}" }) { artist ->
+                        items(homeArtistsForYou, key = { "art_${it.name}" }, contentType = { "artist_card" }) { artist ->
                             ArtistCircleCard(
                                 artist = artist,
                                 onArtistClick = {
@@ -798,7 +814,7 @@ fun HomeScreen(
             }
 
             // ── Section 6: Trending today ────
-            item(key = "home_trending") {
+            item(key = "home_trending", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Trending today",
                     subtitle = "Most played tracks worldwide right now",
@@ -812,7 +828,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(trendingTodayTracks, key = { "tt_${it.id}" }) { track ->
+                        items(trendingTodayTracks, key = { "tt_${it.id}" }, contentType = { "track_card" }) { track ->
                             val isCurrent = currentTrack?.id == track.id
                             EditorialCard(
                                 artworkUrl = track.artworkUrl,
@@ -830,7 +846,7 @@ fun HomeScreen(
 
             // ── Section 7: Favorites to revisit ────
             if (favoriteTracks.isNotEmpty()) {
-                item(key = "home_favorites") {
+                item(key = "home_favorites", contentType = "carousel_section") {
                     val favCountText = if (likedTracks.isNotEmpty()) "${likedTracks.size}" else "${favoriteTrackIds.size}"
                     HomeGroupedSection(
                         title = "Favorites to revisit",
@@ -843,7 +859,7 @@ fun HomeScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(favoriteTracks, key = { "fav_${it.id}" }) { track ->
+                            items(favoriteTracks, key = { "fav_${it.id}" }, contentType = { "track_card" }) { track ->
                                 val isCurrent = currentTrack?.id == track.id
                                 EditorialCard(
                                     artworkUrl = track.artworkUrl,
@@ -861,7 +877,7 @@ fun HomeScreen(
             }
 
             // ── Section 8: Albums for you ────
-            item(key = "home_albums") {
+            item(key = "home_albums", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "Albums for you",
                     subtitle = "Original Master Studio Artwork",
@@ -873,7 +889,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(albums, key = { "alb_${it.title}" }) { album ->
+                        items(albums, key = { "alb_${it.title}" }, contentType = { "album_card" }) { album ->
                             EditorialCard(
                                 artworkUrl = album.artworkUrl,
                                 title = album.title,
@@ -889,7 +905,7 @@ fun HomeScreen(
             }
 
             // ── Section 9: New releases (Bottom-most Container: top 8.dp, bottom 26.dp) ────
-            item(key = "home_new_releases") {
+            item(key = "home_new_releases", contentType = "carousel_section") {
                 HomeGroupedSection(
                     title = "New releases",
                     subtitle = "Fresh drops and new albums",
@@ -901,7 +917,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(newReleasesTracks, key = { "nr_${it.id}" }) { track ->
+                        items(newReleasesTracks, key = { "nr_${it.id}" }, contentType = { "track_card" }) { track ->
                             val isCurrent = currentTrack?.id == track.id
                             EditorialCard(
                                 artworkUrl = track.artworkUrl,
@@ -919,7 +935,7 @@ fun HomeScreen(
             }
 
             // ── Bottom Footer ────────────────────────────────────────────────
-            item(key = "home_footer") {
+            item(key = "home_footer", contentType = "footer") {
                 val formattedTime = remember {
                     try {
                         val cal = Calendar.getInstance()
@@ -959,6 +975,7 @@ fun HomeScreen(
         // ── Single Source-of-Truth Crystal-Clear Zero-Blur Header ──
         VybeCrystalHeader(
             title = "Home",
+            titleAlpha = titleAlpha,
             onSearchClick = onSearchClick,
             onProfileClick = onProfileClick,
             userPhotoUrl = userPhotoUrl,
@@ -1019,7 +1036,7 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .heightIn(max = 540.dp)
                 ) {
-                    items(albums, key = { "more_alb_${it.title}" }) { album ->
+                    items(albums, key = { "more_alb_${it.title}" }, contentType = { "album_card" }) { album ->
                         EditorialCard(
                             artworkUrl = album.artworkUrl,
                             title = album.title,

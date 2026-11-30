@@ -26,6 +26,20 @@ object TrackUtils {
     }
 
     /**
+     * Extracts the clean primary artist name from a multi-artist string
+     * (e.g. "The Weeknd, Daft Punk" -> "The Weeknd", "Arijit Singh feat. Pritam" -> "Arijit Singh").
+     */
+    fun extractPrimaryArtist(artist: String): String {
+        if (artist.isBlank()) return ""
+        val primary = artist
+            .split(",", "&", "feat.", "feat", "ft.", "ft", "featuring", " x ", "/", "with", "•", ";")
+            .firstOrNull()?.trim()
+            ?.replace(Regex("""\s*\([^)]*\)"""), "")
+            ?.trim()
+        return if (!primary.isNullOrBlank()) primary else artist.trim()
+    }
+
+    /**
      * Upgrades thumbnail and artwork URLs to high-resolution square 1:1 format.
      * In particular, upgrades lh3.googleusercontent.com thumbnails to `=w1080-h1080-l90-rj`,
      * iTunes/Apple artwork to 1200x1200bb, and Saavn artwork to 500x500.

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,7 +81,8 @@ fun ArtistSpotlightCard(
     if (artists.isEmpty()) return
 
     val displayArtists = remember(artists) {
-        if (artists.size >= 5) artists.take(5)
+        if (artists.size == 1) artists
+        else if (artists.size >= 5) artists.take(5)
         else (artists + ArtistRepository.getInitialSpotlightArtists()).distinctBy { it.name.lowercase() }.take(5)
     }
 
@@ -186,7 +189,15 @@ private fun ArtistSpotlightSlide(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onViewArtistClick
+            )
+    ) {
         // ── Background: Sharp dimmed artist backdrop (top 65%, NO blur) ─────
         if (backdropUrl.isNotBlank()) {
             Box(
@@ -232,7 +243,7 @@ private fun ArtistSpotlightSlide(
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
+                    .background(Color(0xFF1E1E22))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -262,7 +273,10 @@ private fun ArtistSpotlightSlide(
                     modifier = Modifier
                         .size(82.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1C1C1E)),
+                        .background(Color(0xFF1C1C1E))
+                        .bouncyClickable(pressedScale = 0.94f) {
+                            onViewArtistClick()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     // Final graceful fallback (while loading/offline): clean crisp artist initials
@@ -297,7 +311,15 @@ private fun ArtistSpotlightSlide(
                 Spacer(modifier = Modifier.width(16.dp))
 
                 // Artist Name + Top Track Subtitle
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onViewArtistClick
+                        )
+                ) {
                     Text(
                         text = artist.name,
                         color = Color.White,

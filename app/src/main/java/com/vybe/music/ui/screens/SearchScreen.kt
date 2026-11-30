@@ -6,6 +6,12 @@ import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,7 +69,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.vybe.music.data.repository.ArtistRepository
+import com.vybe.music.model.ArtistSummary
 import com.vybe.music.model.Track
+import com.vybe.music.ui.components.ArtistSpotlightCard
 import com.vybe.music.ui.components.SearchScreenSkeleton
 import com.vybe.music.ui.components.VybeTrackArtwork
 import com.vybe.music.ui.components.bouncyClickable
@@ -75,6 +84,7 @@ fun SearchScreen(
     isSearching: Boolean,
     currentTrack: Track?,
     onQueryChanged: (String) -> Unit,
+    matchedArtist: ArtistSummary? = null,
     onTrackClick: (Track, List<Track>) -> Unit = { _, _ -> },
     onOpenArtistDetail: (String, Boolean) -> Unit = { _, _ -> },
     onAlbumClick: (browseId: String?, albumTitle: String, artistName: String, artworkUrl: String, year: String) -> Unit = { _, _, _, _, _ -> },
@@ -83,6 +93,7 @@ fun SearchScreen(
     onAddRecentSearch: (String) -> Unit = {},
     onRemoveRecentSearch: (String) -> Unit = {},
     onClearRecentSearches: () -> Unit = {},
+    onTrackOptionClick: (Track) -> Unit = {},
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
@@ -91,6 +102,14 @@ fun SearchScreen(
         if (trimmed.isNotBlank()) {
             onAddRecentSearch(trimmed)
         }
+    }
+
+    val effectiveMatchedArtist = matchedArtist ?: remember(searchQuery) {
+        if (searchQuery.trim().length >= 2) {
+            ArtistRepository.verifiedCatalog.firstOrNull {
+                ArtistRepository.isGenuineArtistMatch(searchQuery, it.name)
+            }
+        } else null
     }
 
     val context = LocalContext.current
@@ -293,7 +312,7 @@ fun SearchScreen(
                         }
                     }
                 } else {
-                    items(recentSearches, key = { it }) { query ->
+                    items(recentSearches.distinct(), key = { it }, contentType = { "recent_search" }) { query ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -341,11 +360,39 @@ fun SearchScreen(
             } else {
                 // ── Active Search Results State ──
 
+                // ── 0. Top Search Artist Spotlight Hero Card (Index 0) ──
+                if (effectiveMatchedArtist != null) {
+                    item(key = "search_artist_spotlight_${effectiveMatchedArtist.name}", contentType = "artist_spotlight") {
+                        AnimatedVisibility(
+                            visible = true,
+                            enter = fadeIn(animationSpec = tween(280)) + expandVertically(animationSpec = tween(280)),
+                            exit = fadeOut(animationSpec = tween(200)) + shrinkVertically(animationSpec = tween(200))
+                        ) {
+                            ArtistSpotlightCard(
+                                summary = effectiveMatchedArtist,
+                                onPlayArtistClick = {
+                                    addRecent(effectiveMatchedArtist.name)
+                                    onOpenArtistDetail(effectiveMatchedArtist.name, true)
+                                },
+                                onViewArtistClick = {
+                                    addRecent(effectiveMatchedArtist.name)
+                                    onOpenArtistDetail(effectiveMatchedArtist.name, false)
+                                },
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                }
+
                 if (isSearching) {
                     item {
                         SearchScreenSkeleton()
                     }
-                } else if (!isSearching && searchResults.isEmpty()) {
+                } else if (!isSearching && searchResults.isEmpty() && effectiveMatchedArtist == null) {
                     item {
                         Box(
                             modifier = Modifier
@@ -363,7 +410,7 @@ fun SearchScreen(
                 } else if (searchResults.isNotEmpty()) {
                     // Top Song Hero Card (first result)
                     val topSong = searchResults.first()
-                    item(key = "top_song_${topSong.id}") {
+                    item(key = "top_song_${topSong.id}", contentType = "top_song") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -455,8 +502,12 @@ fun SearchScreen(
                     }
 
                     // Remaining Results List
-                    val remainingTracks = searchResults.drop(1)
-                    itemsIndexed(remainingTracks, key = { index, track -> "search_${track.id}_$index" }) { index, track ->
+                    val remainingTracks = searchResults.drop(1).distinctBy { it.id }
+                    itemsIndexed(
+                        items = remainingTracks,
+                        key = { _, track -> track.id },
+                        contentType = { _, _ -> "track_row" }
+                    ) { index, track ->
                         val cardShape = getSearchTrackCardShape(index, remainingTracks.size)
                         SearchResultItem(
                             track = track,
@@ -465,7 +516,8 @@ fun SearchScreen(
                             onClick = {
                                 addRecent(track.title)
                                 onTrackClick(track, searchResults)
-                            }
+                            },
+                            onOptionClick = { onTrackOptionClick(track) }
                         )
                         if (index < remainingTracks.size - 1) {
                             Spacer(modifier = Modifier.height(3.dp))
@@ -489,7 +541,8 @@ private fun SearchResultItem(
     track: Track,
     isCurrent: Boolean,
     shape: Shape,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOptionClick: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -497,36 +550,42 @@ private fun SearchResultItem(
             .padding(horizontal = 16.dp)
             .clip(shape)
             .background(Color(0xFF141414))
-            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        VybeTrackArtwork(
-            track = track,
-            modifier = Modifier.size(52.dp),
-            shape = RoundedCornerShape(12.dp)
-        )
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isCurrent) Color(track.defaultDominantColorHex) else Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .bouncyClickable(pressedScale = 0.98f, onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            VybeTrackArtwork(
+                track = track,
+                modifier = Modifier.size(52.dp),
+                shape = RoundedCornerShape(12.dp)
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = com.vybe.music.data.TrackMetadataIndex.formatSubtitle(track.artist, track.album),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Normal,
-                color = Color(0xFF9E9E9E),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isCurrent) Color(track.defaultDominantColorHex) else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = com.vybe.music.data.TrackMetadataIndex.formatSubtitle(track.artist, track.album),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = Color(0xFF9E9E9E),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -536,7 +595,7 @@ private fun SearchResultItem(
                 .size(36.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF242424))
-                .clickable { /* context menu */ },
+                .bouncyClickable(pressedScale = 0.88f) { onOptionClick() },
             contentAlignment = Alignment.Center
         ) {
             Icon(

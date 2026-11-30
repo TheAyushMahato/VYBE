@@ -2,6 +2,7 @@ package com.vybe.music.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import com.vybe.music.utils.TrackUtils
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -75,11 +76,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.vybe.music.model.NavTab
+import com.vybe.music.ui.components.AddToPlaylistSheet
 import com.vybe.music.ui.components.BottomNavBar
 import com.vybe.music.ui.components.DraggableSleepTimerBubble
 import com.vybe.music.ui.components.SleepTimerDialog
 import com.vybe.music.ui.components.MiniPlayer
 import com.vybe.music.ui.components.MiniPlayerMode
+import com.vybe.music.ui.components.PlayerOverflowMenuSheet
 import com.vybe.music.ui.components.VybeFloatingBanner
 import com.vybe.music.ui.components.bouncyClickable
 import com.vybe.music.ui.components.glassDockShadow
@@ -106,6 +109,7 @@ fun MainScreen(
     val selectedTab by viewModel.selectedTab.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val searchResults by viewModel.searchResults.collectAsState()
+    val searchMatchedArtist by viewModel.searchMatchedArtist.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
     val trendingTracks by viewModel.trendingTracks.collectAsState()
     val top5DailyTracks by viewModel.top5DailyTracks.collectAsState()
@@ -194,6 +198,11 @@ fun MainScreen(
     val coroutineScope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
     val density = LocalDensity.current
+
+    // Shared Track Options & Add-to-Playlist sheets
+    var trackForOptions by remember { mutableStateOf<com.vybe.music.model.Track?>(null) }
+    var showAddToPlaylistSheet by remember { mutableStateOf(false) }
+    var trackForPlaylistSheet by remember { mutableStateOf<com.vybe.music.model.Track?>(null) }
 
     // ── Instant Scroll-Up Pop-Up & Responsive Scroll-Down (~10.dp / 24px threshold) ──
     var isNavCollapsed by remember { mutableStateOf(false) }
@@ -359,6 +368,8 @@ fun MainScreen(
                             viewModel.closeAlbum()
                             openArtistDetail(nextArtist, false)
                         },
+                        onTrackOptionClick = { trackForOptions = it },
+                        onAddToQueue = { tracks -> viewModel.addTracksToQueue(tracks) },
                         contentPadding = PaddingValues(bottom = bottomContentPadding),
                         modifier = Modifier.fillMaxSize()
                     )
@@ -382,6 +393,7 @@ fun MainScreen(
                         onAlbumClick = { browseId, title, artist, art, yr ->
                             viewModel.openAlbum(browseId, title, artist, art, yr)
                         },
+                        onTrackOptionClick = { trackForOptions = it },
                         contentPadding = PaddingValues(bottom = bottomContentPadding),
                         modifier = Modifier.fillMaxSize()
                     )
@@ -421,27 +433,6 @@ fun MainScreen(
                                 onOpenArtistDetail = openArtistDetail,
                                 onAlbumClick = { browseId, title, artist, art, yr ->
                                     viewModel.openAlbum(browseId, title, artist, art, yr)
-                                },
-                                onMoodSelect = { mood -> viewModel.filterHomeByMood(mood) },
-                                onGenreClick = { genre ->
-                                    Toast.makeText(context, "Starting $genre mix", Toast.LENGTH_SHORT).show()
-                                    viewModel.startGenreMix(genre)
-                                },
-                                onLikedSongsQuickAccess = {
-                                    if (likedTracks.isNotEmpty()) {
-                                        viewModel.shuffleAndPlay(likedTracks)
-                                    } else {
-                                        Toast.makeText(context, "Like a few songs first to play your Liked mix", Toast.LENGTH_SHORT).show()
-                                        viewModel.showBanner("Like a few songs first to play your Liked mix")
-                                    }
-                                },
-                                onDiscoverMixQuickAccess = {
-                                    Toast.makeText(context, "Starting Discover mix", Toast.LENGTH_SHORT).show()
-                                    viewModel.startDiscoverMix()
-                                },
-                                onYourMixQuickAccess = {
-                                    Toast.makeText(context, "Starting Your Mix", Toast.LENGTH_SHORT).show()
-                                    viewModel.startPersonalizedMix()
                                 },
                                 userPhotoUrl = userPhotoUrl,
                                 hazeState = hazeState,
@@ -499,6 +490,8 @@ fun MainScreen(
                                 onPlayTracks = { tracks, shuffle ->
                                     if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
                                 },
+                                onRemoveTrackFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
+                                onOpenArtistDetail = { name -> openArtistDetail(name, false) },
                                 isShuffleEnabled = isShuffleEnabled,
                                 onDetailStateChanged = { isLibraryDetailOpen = it },
                                 userPhotoUrl = userPhotoUrl,
@@ -513,6 +506,7 @@ fun MainScreen(
                                 isSearching = isSearching,
                                 currentTrack = currentTrack,
                                 onQueryChanged = { viewModel.onSearchQueryChanged(it) },
+                                matchedArtist = searchMatchedArtist,
                                 onTrackClick = { track, list -> viewModel.playTrack(track, list) },
                                 onOpenArtistDetail = openArtistDetail,
                                 onAlbumClick = { browseId, title, artist, art, yr ->
@@ -523,6 +517,7 @@ fun MainScreen(
                                 onAddRecentSearch = { viewModel.addRecentSearch(it) },
                                 onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
                                 onClearRecentSearches = { viewModel.clearRecentSearches() },
+                                onTrackOptionClick = { trackForOptions = it },
                                 contentPadding = PaddingValues(bottom = bottomContentPadding),
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -774,11 +769,17 @@ fun MainScreen(
                     }
                     .background(Color(0xFF060606))
                     .pointerInput(Unit) {
+                        var accumulatedDrag = 0f
                         detectVerticalDragGestures(
+                            onDragStart = { accumulatedDrag = 0f },
+                            onDragEnd = { accumulatedDrag = 0f },
+                            onDragCancel = { accumulatedDrag = 0f },
                             onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                if (dragAmount > 16f) {
+                                accumulatedDrag += dragAmount
+                                if (accumulatedDrag > 150f) {
+                                    change.consume()
                                     collapseNowPlayingSheet()
+                                    accumulatedDrag = 0f
                                 }
                             }
                         )
@@ -831,6 +832,15 @@ fun MainScreen(
                         track?.let { viewModel.toggleLike(it) }
                     },
                     onVideoModeToggle = { viewModel.toggleVideoMode(it) },
+                    onNavigateToArtist = { rawArtist ->
+                        val clean = TrackUtils.extractPrimaryArtist(rawArtist)
+                        collapseNowPlayingSheet()
+                        openArtistDetail(clean, false)
+                    },
+                    onNavigateToAlbum = { albumName ->
+                        collapseNowPlayingSheet()
+                        viewModel.openAlbum(null, albumName, currentTrack?.artist ?: "", currentTrack?.artworkUrl ?: "", "")
+                    },
                     viewModel = viewModel
                 )
             }
@@ -864,6 +874,52 @@ fun MainScreen(
                     remainingSeconds = sleepTimerSeconds,
                     onSetTimer = { minutes -> viewModel.setSleepTimer(minutes) },
                     onDismiss = { showGlobalSleepTimerDialog = false }
+                )
+            }
+
+            // ── Layer 7: Shared Track Options Bottom Sheet & Add To Playlist Sheet ──
+            if (trackForOptions != null) {
+                PlayerOverflowMenuSheet(
+                    show = true,
+                    onDismiss = { trackForOptions = null },
+                    track = trackForOptions!!,
+                    viewModel = viewModel,
+                    onCollapsePlayer = {},
+                    onOpenVideo = {
+                        trackForOptions?.let { t ->
+                            trackForOptions = null
+                            viewModel.playTrack(t)
+                            viewModel.toggleVideoMode(true)
+                        }
+                    },
+                    onOpenSleepTimer = {},
+                    onOpenAddToPlaylist = {
+                        trackForPlaylistSheet = trackForOptions
+                        trackForOptions = null
+                        showAddToPlaylistSheet = true
+                    },
+                    onOpenAudioSpecs = {},
+                    onNavigateToArtist = { artistName ->
+                        trackForOptions = null
+                        openArtistDetail(artistName, false)
+                    },
+                    onNavigateToAlbum = { albumName ->
+                        trackForOptions = null
+                        viewModel.selectTab(NavTab.SEARCH)
+                        viewModel.onSearchQueryChanged(albumName)
+                    }
+                )
+            }
+
+            if (showAddToPlaylistSheet && trackForPlaylistSheet != null) {
+                AddToPlaylistSheet(
+                    show = true,
+                    onDismiss = {
+                        showAddToPlaylistSheet = false
+                        trackForPlaylistSheet = null
+                    },
+                    track = trackForPlaylistSheet!!,
+                    viewModel = viewModel
                 )
             }
         }

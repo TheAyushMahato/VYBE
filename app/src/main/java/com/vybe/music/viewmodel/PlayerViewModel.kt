@@ -307,6 +307,9 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val _searchMatchedArtist = MutableStateFlow<ArtistSummary?>(null)
+    val searchMatchedArtist: StateFlow<ArtistSummary?> = _searchMatchedArtist.asStateFlow()
+
     private val _recentSearches = MutableStateFlow<List<String>>(localMusicStorage.getRecentSearches())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
 
@@ -445,6 +448,8 @@ class PlayerViewModel @JvmOverloads constructor(
     private var originalQueue: List<Track> = emptyList()
     private var isSwitchingStreamMode = false
     private var isLoadingNewTrack = false
+    private var frozenRecoveryAttemptedTrackId: String? = null
+    private var isRecoveringFrozenTrack = false
     private var currentTrackListenedMs = 0L
     private var hasScrobbledCurrentTrack = false
     private var pendingListeningTimeAccumulatorMs = 0L
@@ -601,16 +606,24 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     private fun createMediaItem(track: Track): MediaItem {
+        val clientName = YouTubeAudioExtractor.getClientNameForTrack(track.id)
+        val userAgent = YouTubeAudioExtractor.getUserAgentForTrack(track.id)
+        val extras = android.os.Bundle().apply {
+            putString("clientName", clientName)
+            putString("userAgent", userAgent)
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
             .setArtworkUri(if (track.artworkUrl.isNotBlank()) Uri.parse(track.artworkUrl) else null)
+            .setExtras(extras)
             .build()
 
-        // STRICTLY reject preview URLs! Never pass audio-ssl.itunes.apple.com to ExoPlayer
+        // STRICTLY reject preview and expired URLs! Never pass audio-ssl.itunes.apple.com or expired googlevideo URLs to ExoPlayer
         val hasRealMediaUri = track.mediaUri.isNotBlank() &&
             !YouTubeAudioExtractor.isPreviewUrl(track.mediaUri) &&
+            !YouTubeAudioExtractor.isGoogleVideoUrlExpired(track.mediaUri) &&
             !track.mediaUri.startsWith("vybe://")
 
         val uriString = if (hasRealMediaUri) {
@@ -635,12 +648,25 @@ class PlayerViewModel @JvmOverloads constructor(
         return builder.build()
     }
 
+    private fun syncPlayerPlaybackState(player: Player) {
+        val state = player.playbackState
+        val suppression = player.playbackSuppressionReason
+        val genuinePlaying = player.isPlaying ||
+            (player.playWhenReady && state == Player.STATE_READY && suppression == Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+        _isPlaying.value = if (state == Player.STATE_IDLE || state == Player.STATE_ENDED || suppression != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            false
+        } else {
+            genuinePlaying
+        }
+        _isBuffering.value = (state == Player.STATE_BUFFERING)
+    }
+
     private fun setupPlayerListener(controller: MediaController) {
         controller.volume = 1f
         controller.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _isPlaying.value = isPlaying
-                if (isPlaying) {
+                syncPlayerPlaybackState(controller)
+                if (isPlaying || controller.playWhenReady) {
                     controller.volume = 1f
                     startProgressTracker()
                 } else {
@@ -649,7 +675,25 @@ class PlayerViewModel @JvmOverloads constructor(
                 }
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                syncPlayerPlaybackState(controller)
+                if (playWhenReady) {
+                    controller.volume = 1f
+                    startProgressTracker()
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                syncPlayerPlaybackState(controller)
+                val host = controller.currentMediaItem?.localConfiguration?.uri?.host ?: "unknown"
+                Log.i(
+                    "VybePlayback",
+                    "PlayerViewModel suppression=$playbackSuppressionReason state=${controller.playbackState} playWhenReady=${controller.playWhenReady} isPlaying=${controller.isPlaying} host=$host"
+                )
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
+                syncPlayerPlaybackState(controller)
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         _isBuffering.value = true
@@ -658,6 +702,12 @@ class PlayerViewModel @JvmOverloads constructor(
                         isLoadingNewTrack = false
                         controller.volume = 1f
                         _isBuffering.value = false
+                        val curItem = controller.currentMediaItem
+                        val host = curItem?.localConfiguration?.uri?.host ?: "unknown"
+                        Log.i(
+                            "VybePlayback",
+                            "VM STATE_READY id=${curItem?.mediaId} host=$host playWhenReady=${controller.playWhenReady} suppression=${controller.playbackSuppressionReason} isPlaying=${controller.isPlaying}"
+                        )
                         if (_isVideoMode.value) {
                             _isVideoLoading.value = false
                             _isVideoSynced.value = true
@@ -763,7 +813,10 @@ class PlayerViewModel @JvmOverloads constructor(
                     showBanner("Video unavailable, playing audio", Icons.Rounded.VideocamOff)
                     return
                 }
-                handlePlaybackError(controller, error, httpCode)
+                // Single-owner recovery: VybePlaybackService handles audio stream recovery.
+                // PlayerViewModel does NOT call replaceMediaItem or setMediaItems here,
+                // completely eliminating the dual-recovery race condition and thread interruption.
+                Log.d("PlayerViewModel", "Playback error delegated to VybePlaybackService single-owner recovery")
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -1428,18 +1481,31 @@ class PlayerViewModel @JvmOverloads constructor(
                 .collectLatest { query ->
                     if (query.isBlank()) {
                         _searchResults.value = emptyList()
+                        _searchMatchedArtist.value = null
                         _isSearching.value = false
                     } else {
                         _isSearching.value = true
+                        // Fast instant match for verified catalog artists
+                        val instantCatalogMatch = ArtistRepository.verifiedCatalog.firstOrNull {
+                            ArtistRepository.isGenuineArtistMatch(query, it.name)
+                        }
+                        _searchMatchedArtist.value = instantCatalogMatch
+
                         try {
                             val result = musicRepository.searchTracks(query)
                             result.onSuccess { tracks ->
-                                _searchResults.value = TrackUtils.deduplicateTracks(tracks)
+                                val deduped = TrackUtils.deduplicateTracks(tracks)
+                                _searchResults.value = deduped
+                                val matched = ArtistRepository.findMatchedArtist(query, deduped)
+                                _searchMatchedArtist.value = matched
                             }.onFailure {
                                 _searchResults.value = emptyList()
+                                val matched = ArtistRepository.findMatchedArtist(query, emptyList())
+                                _searchMatchedArtist.value = matched
                             }
                         } catch (e: Exception) {
                             _searchResults.value = emptyList()
+                            _searchMatchedArtist.value = null
                         }
                         _isSearching.value = false
                     }
@@ -1575,6 +1641,8 @@ class PlayerViewModel @JvmOverloads constructor(
         originalQueue = originalList
         _isShuffleEnabled.value = isShuffle
         isLoadingNewTrack = true
+        frozenRecoveryAttemptedTrackId = null
+        isRecoveringFrozenTrack = false
 
         val prevTrack = _currentTrack.value
         val isSameTrack = prevTrack?.id == selectedTrack.id ||
@@ -1653,7 +1721,6 @@ class PlayerViewModel @JvmOverloads constructor(
                             ctrl.prepare()
                             ctrl.play()
                             startProgressTracker()
-                            _isBuffering.value = false
                             Log.d("VYBE_PLAYER", "playQueue: Resolved full stream for '${current.title}' and started playback: $fullAudioUrl")
 
                             val nextIdx = safeIndex + 1
@@ -1756,7 +1823,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 t.copy(mediaUri = localUri.toString())
             } else {
                 val cached = YouTubeAudioExtractor.getCachedStreamUrl(t.id)
-                if (cached != null && !YouTubeAudioExtractor.isPreviewUrl(cached)) {
+                if (cached != null && !YouTubeAudioExtractor.isPreviewUrl(cached) && !YouTubeAudioExtractor.isGoogleVideoUrlExpired(cached)) {
                     val properDuration = if (t.durationMs > 45000L) t.durationMs else 210000L
                     t.copy(mediaUri = cached, durationMs = properDuration)
                 } else {
@@ -2152,8 +2219,14 @@ class PlayerViewModel @JvmOverloads constructor(
                             .build()
                     )
                     .build()
-                controller.replaceMediaItem(currentIdx, videoMediaItem)
-                controller.seekTo(currentIdx, currentPos)
+                if (currentIdx in 0 until controller.mediaItemCount) {
+                    controller.replaceMediaItem(currentIdx, videoMediaItem)
+                    controller.seekTo(currentIdx, currentPos)
+                } else {
+                    controller.setMediaItem(videoMediaItem)
+                    controller.prepare()
+                    controller.seekTo(currentPos)
+                }
                 if (isPlaying) controller.play()
                 true
             } catch (e: Exception) {
@@ -2165,11 +2238,100 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     fun toggleVideoMode(enable: Boolean? = null) {
+        val shouldEnable = enable ?: !_isVideoMode.value
+        val activeTrack = _currentTrack.value ?: return
+        val controller = mediaController
+
+        // Cancel any previous in-flight video extraction immediately
         videoSwitchJob?.cancel()
         videoSwitchJob = null
-        _isVideoMode.value = false
-        _isVideoLoading.value = false
-        _currentVideoStream.value = null
+
+        if (shouldEnable) {
+            _isVideoMode.value = true
+            _isVideoLoading.value = true
+            _isVideoSynced.value = true
+            videoFallbackIndex = 0
+
+            videoSwitchJob = viewModelScope.launch(Dispatchers.IO) {
+                // 8-second hard watchdog — revert to audio if extraction stalls
+                val timeoutJob = launch {
+                    delay(8000)
+                    if (_isVideoLoading.value) {
+                        Log.w("PlayerViewModel", "Video loading watchdog timeout fired after 8s")
+                        withContext(Dispatchers.Main) {
+                            _isVideoMode.value = false
+                            _isVideoLoading.value = false
+                            showBanner("Video unavailable, continuing audio", Icons.Rounded.VideocamOff)
+                        }
+                    }
+                }
+                try {
+                    val videoResult = YouTubeVideoExtractor.extractVideoStream(activeTrack)
+                    withContext(Dispatchers.Main) {
+                        timeoutJob.cancel()
+                        if (!isActive) return@withContext
+                        if (videoResult != null && _isVideoMode.value && _currentTrack.value?.id == activeTrack.id) {
+                            _currentVideoStream.value = videoResult
+                            _selectedVideoQuality.value = "HD Auto"
+                            videoFallbackIndex = 0
+                            loadVideoStreamIntoPlayer(videoResult, activeTrack)
+                        } else if (_isVideoMode.value) {
+                            _isVideoMode.value = false
+                            _isVideoLoading.value = false
+                            showBanner("Official video not available for this track", Icons.Rounded.VideocamOff)
+                        }
+                    }
+                } catch (e: Exception) {
+                    timeoutJob.cancel()
+                    if (!isActive) return@launch
+                    Log.e("PlayerViewModel", "Failed to switch to video: ${e.message}", e)
+                    withContext(Dispatchers.Main) {
+                        _isVideoMode.value = false
+                        _isVideoLoading.value = false
+                        showBanner("Video unavailable, continuing audio", Icons.Rounded.VideocamOff)
+                    }
+                }
+            }
+        } else {
+            _isVideoMode.value = false
+            _isVideoLoading.value = false
+            _currentVideoStream.value = null
+
+            if (controller != null) {
+                // Snapshot position BEFORE any swap so seek is atomic
+                val currentPos = controller.currentPosition
+                val isPlaying = controller.isPlaying
+                val currentIdx = controller.currentMediaItemIndex
+
+                val studioAudioUrl = YouTubeAudioExtractor.getCachedAudioStream(activeTrack.id)
+                val audioTrack = if (!studioAudioUrl.isNullOrBlank() && studioAudioUrl != activeTrack.mediaUri) {
+                    activeTrack.copy(mediaUri = studioAudioUrl)
+                } else {
+                    activeTrack
+                }
+                _currentTrack.value = audioTrack
+
+                isSwitchingStreamMode = true
+                try {
+                    val audioMediaItem = createMediaItem(audioTrack)
+                    if (currentIdx in 0 until controller.mediaItemCount) {
+                        controller.replaceMediaItem(currentIdx, audioMediaItem)
+                        controller.seekTo(currentIdx, currentPos)
+                    } else {
+                        controller.setMediaItem(audioMediaItem)
+                        controller.prepare()
+                        controller.seekTo(currentPos)
+                    }
+                    if (isPlaying) controller.play()
+                    Log.d("PlayerViewModel", "Switched back from video to studio audio at ${currentPos}ms")
+                } finally {
+                    viewModelScope.launch {
+                        delay(400)
+                        isSwitchingStreamMode = false
+                    }
+                }
+            }
+        }
     }
 
     private fun loadVideoStreamIntoPlayer(streamResult: VideoStreamResult, activeTrack: Track) {
@@ -2209,8 +2371,15 @@ class PlayerViewModel @JvmOverloads constructor(
                 .build()
 
             // Atomic swap: replace → seek to exact resume position (clamped to video duration) → restore play state
-            controller.replaceMediaItem(currentIdx, videoMediaItem)
-            controller.seekTo(currentIdx, resumePosMs.coerceAtMost(videoDurationMs))
+            val targetSeek = resumePosMs.coerceAtMost(videoDurationMs)
+            if (currentIdx in 0 until controller.mediaItemCount) {
+                controller.replaceMediaItem(currentIdx, videoMediaItem)
+                controller.seekTo(currentIdx, targetSeek)
+            } else {
+                controller.setMediaItem(videoMediaItem)
+                controller.prepare()
+                controller.seekTo(targetSeek)
+            }
             controller.playWhenReady = wasPlaying
             _isVideoSynced.value = true
         } catch (e: Exception) {
@@ -2264,8 +2433,14 @@ class PlayerViewModel @JvmOverloads constructor(
                         .build()
                 )
                 .build()
-            controller.replaceMediaItem(currentIdx, videoMediaItem)
-            controller.seekTo(currentIdx, currentPos)
+            if (currentIdx in 0 until controller.mediaItemCount) {
+                controller.replaceMediaItem(currentIdx, videoMediaItem)
+                controller.seekTo(currentIdx, currentPos)
+            } else {
+                controller.setMediaItem(videoMediaItem)
+                controller.prepare()
+                controller.seekTo(currentPos)
+            }
             if (isPlaying) controller.play()
         } catch (e: Exception) {
             Log.e("PlayerViewModel", "Error switching video quality: ${e.message}")
@@ -2631,12 +2806,24 @@ class PlayerViewModel @JvmOverloads constructor(
         showBanner("Added to queue: ${track.title}")
     }
 
+    fun addTracksToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val controller = mediaController
+        tracks.forEach { controller?.addMediaItem(createMediaItem(it)) }
+        val currentQueue = _queue.value.toMutableList()
+        currentQueue.addAll(tracks)
+        _queue.value = currentQueue
+        showBanner("Added ${tracks.size} tracks to queue")
+    }
+
     fun addTrackToPlaylists(track: Track, playlistIds: Set<String>) {
         var addedCount = 0
+        var playlistName = ""
         val isLikedSelected = playlistIds.contains("liked_songs")
         if (isLikedSelected && _likedTracks.value.none { it.id == track.id }) {
             toggleLike(track)
             addedCount++
+            playlistName = "Liked Songs"
         }
         val customIds = playlistIds.filter { it != "liked_songs" }.toSet()
         if (customIds.isNotEmpty()) {
@@ -2644,6 +2831,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 if (customIds.contains(pl.id)) {
                     if (pl.tracks.none { it.id == track.id }) {
                         addedCount++
+                        playlistName = pl.title
                         pl.copy(tracks = pl.tracks + track)
                     } else pl
                 } else pl
@@ -2651,8 +2839,31 @@ class PlayerViewModel @JvmOverloads constructor(
             _customPlaylists.value = updated
             localMusicStorage.saveCustomPlaylists(updated)
             scheduleCloudSync()
+            val currentSession = _syncedPlaylistSession.value
+            if (currentSession != null && (customIds.contains(currentSession.playlistAId) || customIds.contains(currentSession.playlistBId))) {
+                restoreActiveSyncedPair()
+            }
         }
-        showBanner("Added to $addedCount playlist${if (addedCount == 1) "" else "s"}")
+        if (addedCount == 1 && playlistName.isNotBlank()) {
+            showBanner("Added to $playlistName")
+        } else if (addedCount > 1) {
+            showBanner("Added to $addedCount playlists")
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        if (playlistId == "liked_songs") {
+            val track = _likedTracks.value.find { it.id == trackId }
+            if (track != null) {
+                toggleLike(track)
+            }
+            return
+        }
+        val playlist = _customPlaylists.value.find { it.id == playlistId } ?: return
+        val updatedTracks = playlist.tracks.filter { it.id != trackId }
+        updatePlaylistTracks(playlistId, updatedTracks)
+        localMusicStorage.removeTrackFromPlaylist(playlistId, trackId)
+        showBanner("Removed from ${playlist.title}")
     }
 
     fun createPlaylistWithTrack(title: String, track: Track) {
@@ -2727,6 +2938,9 @@ class PlayerViewModel @JvmOverloads constructor(
 
     fun onSearchQueryChanged(query: String) {
         _searchQuery.value = query
+        if (query.isBlank()) {
+            _searchMatchedArtist.value = null
+        }
         if (query.trim().length >= 3) {
             localMusicStorage.addRecentSearch(query)
         }
@@ -2854,6 +3068,7 @@ class PlayerViewModel @JvmOverloads constructor(
             _recentSearches.value = localMusicStorage.getRecentSearches()
             _searchQuery.value = ""
             _searchResults.value = emptyList()
+            _searchMatchedArtist.value = null
             _isSearching.value = false
             _streamingQuality.value = localMusicStorage.getStreamingQuality()
 
@@ -2968,15 +3183,63 @@ class PlayerViewModel @JvmOverloads constructor(
         progressJob?.cancel()
         lastProgressSampleTime = System.currentTimeMillis()
         progressJob = viewModelScope.launch {
+            var watchdogLastPosMs = mediaController?.currentPosition ?: 0L
+            var watchdogLastAdvanceTimeMs = System.currentTimeMillis()
+            var watchdogTrackId = _currentTrack.value?.id
+
             while (isActive) {
                 val controller = mediaController
                 val now = System.currentTimeMillis()
+                val currentTrack = _currentTrack.value
+                if (currentTrack?.id != watchdogTrackId) {
+                    watchdogTrackId = currentTrack?.id
+                    watchdogLastPosMs = controller?.currentPosition ?: 0L
+                    watchdogLastAdvanceTimeMs = now
+                }
+
                 val isActivelyPlaying = controller != null &&
                     controller.isPlaying &&
                     controller.playbackState == Player.STATE_READY &&
                     !isSwitchingStreamMode &&
                     !_isVideoLoading.value &&
                     !_isBuffering.value
+
+                // ── 4-Second Silent-Freeze Watchdog ──
+                val isScrubbingRecently = pendingSeekPositionMs != null && (now - seekRequestTimestamp) <= 1000L
+                val shouldWatchFreeze = controller != null &&
+                    controller.playWhenReady &&
+                    controller.playbackState == Player.STATE_READY &&
+                    !isSwitchingStreamMode &&
+                    !_isVideoLoading.value &&
+                    !isLoadingNewTrack &&
+                    !isScrubbingRecently
+
+                if (shouldWatchFreeze && controller != null) {
+                    val rawPos = controller.currentPosition
+                    if (kotlin.math.abs(rawPos - watchdogLastPosMs) >= 150L) {
+                        watchdogLastPosMs = rawPos
+                        watchdogLastAdvanceTimeMs = now
+                    } else if ((now - watchdogLastAdvanceTimeMs) >= 4000L &&
+                        currentTrack != null &&
+                        !currentTrack.isLocal &&
+                        !isRecoveringFrozenTrack &&
+                        frozenRecoveryAttemptedTrackId != currentTrack.id
+                    ) {
+                        val curItem = controller.currentMediaItem
+                        val host = curItem?.localConfiguration?.uri?.host ?: "unknown"
+                        Log.w(
+                            "VybePlayback",
+                            "VybePlayback: Frozen playback detected for ${currentTrack.id} state=${controller.playbackState} suppression=${controller.playbackSuppressionReason} host=$host"
+                        )
+                        frozenRecoveryAttemptedTrackId = currentTrack.id
+                        isRecoveringFrozenTrack = true
+                        watchdogLastAdvanceTimeMs = now
+                        recoverFromSilentFreeze(currentTrack, maxOf(0L, rawPos), host)
+                    }
+                } else {
+                    watchdogLastPosMs = controller?.currentPosition ?: 0L
+                    watchdogLastAdvanceTimeMs = now
+                }
 
                 if (isActivelyPlaying && controller != null) {
                     val pos = controller.currentPosition
@@ -3042,6 +3305,77 @@ class PlayerViewModel @JvmOverloads constructor(
                 }
                 lastProgressSampleTime = now
                 delay(100L)
+            }
+        }
+    }
+
+    private fun recoverFromSilentFreeze(track: Track, resumePosMs: Long, failingHost: String) {
+        viewModelScope.launch {
+            try {
+                val appContext = getApplication<Application>()
+                val curItag = YouTubeAudioExtractor.getCachedTrackItag(track.id)
+                val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(track.id, curItag)
+                VybeMediaCache.evictCacheKey(appContext, cacheKey)
+                VybeMediaCache.evictCacheKey(appContext, track.id)
+
+                val isYouTubeHost = failingHost.contains("googlevideo.com", ignoreCase = true) ||
+                    failingHost.contains("youtube.com", ignoreCase = true)
+                val failingClient = if (!isYouTubeHost) {
+                    "STUDIO_320"
+                } else {
+                    YouTubeAudioExtractor.getClientNameForTrack(track.id)
+                }
+
+                val freshUrl = withContext(Dispatchers.IO) {
+                    YouTubeAudioExtractor.blacklistClientForTrack(track.id, failingClient)
+                    val nextCandidate = YouTubeAudioExtractor.getNextFallbackStream(track.id)
+                    val candidateHost = nextCandidate?.url?.let { android.net.Uri.parse(it).host } ?: ""
+                    if (nextCandidate != null && !YouTubeAudioExtractor.isPreviewUrl(nextCandidate.url) && candidateHost != failingHost) {
+                        nextCandidate.url
+                    } else {
+                        YouTubeAudioExtractor.invalidateStream(track.id)
+                        YouTubeAudioExtractor.extractAudioStream(
+                            track = track,
+                            quality = _streamingQuality.value,
+                            forceRefresh = true,
+                            excludeClient = failingClient
+                        )
+                    }
+                }
+
+                val controller = mediaController
+                if (!freshUrl.isNullOrBlank() &&
+                    !YouTubeAudioExtractor.isPreviewUrl(freshUrl) &&
+                    controller != null &&
+                    _currentTrack.value?.id == track.id
+                ) {
+                    val upgradedTrack = track.copy(mediaUri = freshUrl)
+                    _currentTrack.value = upgradedTrack
+                    YouTubeAudioExtractor.getCachedTrackFormat(track.id)?.let {
+                        _currentAudioFormat.value = it
+                    }
+                    val newItem = createMediaItem(upgradedTrack)
+                    val curIdx = controller.currentMediaItemIndex
+                    if (curIdx in 0 until controller.mediaItemCount) {
+                        controller.replaceMediaItem(curIdx, newItem)
+                        controller.seekTo(curIdx, resumePosMs)
+                    } else {
+                        controller.setMediaItem(newItem)
+                        controller.seekTo(resumePosMs)
+                    }
+                    controller.volume = 1f
+                    controller.playWhenReady = true
+                    controller.prepare()
+                    controller.play()
+                    val newHost = android.net.Uri.parse(freshUrl).host ?: "unknown"
+                    Log.i("VybePlayback", "Recovered frozen playback for ${track.id} at ${resumePosMs}ms -> newHost=$newHost")
+                } else {
+                    Log.w("VybePlayback", "Silent-freeze recovery found no alternate stream for ${track.id}")
+                }
+            } catch (e: Exception) {
+                Log.e("VybePlayback", "Silent-freeze recovery error for ${track.id}: ${e.message}", e)
+            } finally {
+                isRecoveringFrozenTrack = false
             }
         }
     }

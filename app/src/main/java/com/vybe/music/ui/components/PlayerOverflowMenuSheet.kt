@@ -2,6 +2,7 @@ package com.vybe.music.ui.components
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
@@ -90,6 +92,7 @@ import com.vybe.music.model.AudioQuality
 import com.vybe.music.model.AudioTrackFormatInfo
 import com.vybe.music.model.CustomPlaylist
 import com.vybe.music.model.Track
+import com.vybe.music.utils.TrackUtils
 import com.vybe.music.viewmodel.PlayerViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -121,7 +124,11 @@ fun PlayerOverflowMenuSheet(
     onOpenVideo: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     onOpenAddToPlaylist: () -> Unit = {},
-    onOpenAudioSpecs: () -> Unit = {}
+    onOpenAudioSpecs: () -> Unit = {},
+    playlistContextId: String? = null,
+    playlistContextTitle: String? = null,
+    onNavigateToArtist: ((String) -> Unit)? = null,
+    onNavigateToAlbum: ((String) -> Unit)? = null
 ) {
     if (!show) return
 
@@ -253,7 +260,9 @@ fun PlayerOverflowMenuSheet(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    val totalItems = 6
+                    val cleanArtist = TrackUtils.extractPrimaryArtist(track.artist)
+                    val albumName = if (track.album.isNotBlank()) track.album else track.title
+                    val totalItems = if (playlistContextId != null) 7 else 6
 
                     // 1. Genre: {trackGenre}
                     ActionListRow(
@@ -263,10 +272,10 @@ fun PlayerOverflowMenuSheet(
                         label = "Genre: $trackGenre",
                         trailingChevron = true,
                         onClick = {
+                            onDismiss()
+                            onCollapsePlayer()
                             viewModel.navigateToSearch()
                             viewModel.onSearchQueryChanged(trackGenre)
-                            onCollapsePlayer()
-                            onDismiss()
                         }
                     )
 
@@ -287,11 +296,15 @@ fun PlayerOverflowMenuSheet(
                         index = 2,
                         total = totalItems,
                         icon = Icons.Default.Person,
-                        label = "Go to Artist (${track.artist})",
+                        label = "Go to Artist ($cleanArtist)",
                         onClick = {
-                            viewModel.selectArtist(track.artist)
-                            onCollapsePlayer()
                             onDismiss()
+                            onCollapsePlayer()
+                            if (onNavigateToArtist != null) {
+                                onNavigateToArtist(cleanArtist)
+                            } else {
+                                viewModel.selectArtist(cleanArtist)
+                            }
                         }
                     )
 
@@ -300,13 +313,16 @@ fun PlayerOverflowMenuSheet(
                         index = 3,
                         total = totalItems,
                         icon = Icons.Default.Album,
-                        label = "Go to Album (${if (track.album.isNotBlank()) track.album else track.title})",
+                        label = "Go to Album ($albumName)",
                         onClick = {
-                            val albumName = if (track.album.isNotBlank()) track.album else track.title
-                            viewModel.navigateToSearch()
-                            viewModel.onSearchQueryChanged(albumName)
-                            onCollapsePlayer()
                             onDismiss()
+                            onCollapsePlayer()
+                            if (onNavigateToAlbum != null) {
+                                onNavigateToAlbum(albumName)
+                            } else {
+                                viewModel.navigateToSearch()
+                                viewModel.onSearchQueryChanged(albumName)
+                            }
                         }
                     )
 
@@ -333,6 +349,21 @@ fun PlayerOverflowMenuSheet(
                             onDismiss()
                         }
                     )
+
+                    // 7. Remove from playlist (when in custom user playlist context)
+                    if (playlistContextId != null) {
+                        ActionListRow(
+                            index = 6,
+                            total = totalItems,
+                            icon = Icons.Default.DeleteOutline,
+                            label = "Remove from playlist",
+                            isDestructive = true,
+                            onClick = {
+                                viewModel.removeTrackFromPlaylist(playlistContextId, track.id)
+                                onDismiss()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -387,6 +418,7 @@ private fun ActionListRow(
     icon: ImageVector,
     label: String,
     trailingChevron: Boolean = false,
+    isDestructive: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
@@ -401,18 +433,18 @@ private fun ActionListRow(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 38.dp rounded square with 19.dp white icon
+            // 38.dp rounded square with 19.dp icon
             Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF222222)),
+                    .background(if (isDestructive) Color(0xFF2E1717) else Color(0xFF222222)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = if (isDestructive) Color(0xFFFF5252) else Color.White,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -423,7 +455,7 @@ private fun ActionListRow(
                 text = label,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
-                color = Color.White,
+                color = if (isDestructive) Color(0xFFFF5252) else Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -458,7 +490,6 @@ fun AddToPlaylistSheet(
     val customPlaylists by viewModel.customPlaylists.collectAsState()
     val likedTracks by viewModel.likedTracks.collectAsState()
 
-    var selectedPlaylistIds by remember { mutableStateOf(setOf<String>()) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -499,7 +530,7 @@ fun AddToPlaylistSheet(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (selectedPlaylistIds.isEmpty()) "Choose one or more playlists" else "${selectedPlaylistIds.size} selected",
+                        text = "Tap a playlist to add or remove",
                         fontSize = 13.sp,
                         color = Color(0xFF9E9E9E)
                     )
@@ -581,36 +612,36 @@ fun AddToPlaylistSheet(
             ) {
                 // Liked Songs row
                 item {
-                    val isSelected = selectedPlaylistIds.contains("liked_songs")
+                    val isLiked = likedTracks.any { it.id == track.id }
                     PlaylistSelectRow(
                         title = "Liked Songs",
                         subtitle = "${likedTracks.size} songs",
                         icon = Icons.Default.Favorite,
-                        isSelected = isSelected,
+                        isSelected = isLiked,
                         onToggle = {
-                            selectedPlaylistIds = if (isSelected) {
-                                selectedPlaylistIds - "liked_songs"
+                            if (isLiked) {
+                                viewModel.removeTrackFromPlaylist("liked_songs", track.id)
                             } else {
-                                selectedPlaylistIds + "liked_songs"
+                                viewModel.addTrackToPlaylists(track, setOf("liked_songs"))
                             }
                         }
                     )
                 }
 
                 // Custom User Playlists
-                items(customPlaylists) { playlist ->
-                    val isSelected = selectedPlaylistIds.contains(playlist.id)
+                items(customPlaylists, key = { it.id }) { playlist ->
+                    val isInPlaylist = playlist.tracks.any { it.id == track.id }
                     PlaylistSelectRow(
                         title = playlist.title,
                         subtitle = "${playlist.tracks.size} songs",
                         icon = Icons.AutoMirrored.Filled.QueueMusic,
-                        isSelected = isSelected,
+                        isSelected = isInPlaylist,
                         artworkUrl = playlist.tracks.firstOrNull()?.artworkUrl,
                         onToggle = {
-                            selectedPlaylistIds = if (isSelected) {
-                                selectedPlaylistIds - playlist.id
+                            if (isInPlaylist) {
+                                viewModel.removeTrackFromPlaylist(playlist.id, track.id)
                             } else {
-                                selectedPlaylistIds + playlist.id
+                                viewModel.addTrackToPlaylists(track, setOf(playlist.id))
                             }
                         }
                     )
@@ -619,51 +650,22 @@ fun AddToPlaylistSheet(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // ── Bottom Bar: Cancel + Add to {n} Pill ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // ── Bottom Bar: Single "Done" Pill ──
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .bouncyClickable(pressedScale = 0.95f, onClick = onDismiss),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF222222))
-                        .bouncyClickable(pressedScale = 0.95f, onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Cancel",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White
-                    )
-                }
-
-                val canAdd = selectedPlaylistIds.isNotEmpty()
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(CircleShape)
-                        .background(if (canAdd) Color.White else Color.White.copy(alpha = 0.35f))
-                        .bouncyClickable(pressedScale = 0.95f) {
-                            if (canAdd) {
-                                viewModel.addTrackToPlaylists(track, selectedPlaylistIds)
-                                onDismiss()
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (selectedPlaylistIds.size <= 1) "Add to playlist" else "Add to ${selectedPlaylistIds.size}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canAdd) Color.Black else Color.Black.copy(alpha = 0.6f)
-                    )
-                }
+                Text(
+                    text = "Done",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Black
+                )
             }
         }
     }
@@ -694,7 +696,7 @@ private fun PlaylistSelectRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(if (isSelected) Color(0xFF424242).copy(alpha = 0.45f) else Color(0xFF141414))
+            .background(if (isSelected) Color(0xFF1E1E1E) else Color(0xFF141414))
             .bouncyClickable(pressedScale = 0.98f, onClick = onToggle)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
@@ -751,15 +753,29 @@ private fun PlaylistSelectRow(
                 )
             }
 
-            Checkbox(
-                checked = isSelected,
-                onCheckedChange = { onToggle() },
-                colors = CheckboxDefaults.colors(
-                    checkedColor = Color.White,
-                    uncheckedColor = Color(0xFF757575),
-                    checkmarkColor = Color.Black
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Added",
+                        tint = Color.Black,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF242428))
                 )
-            )
+            }
         }
     }
 }

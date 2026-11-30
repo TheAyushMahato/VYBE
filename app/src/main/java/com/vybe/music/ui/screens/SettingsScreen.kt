@@ -103,6 +103,20 @@ fun SettingsScreen(
         viewModel.closeAccountSync()
     }
 
+    val handleBack = {
+        if (activeSubScreen != SettingsSubScreen.NONE) {
+            activeSubScreen = SettingsSubScreen.NONE
+        } else if (showAccountSyncScreen || showAccountSyncByVm) {
+            showAccountSyncScreen = false
+            viewModel.closeAccountSync()
+        } else {
+            onBackClick()
+        }
+    }
+
+    // Always register BackHandler at root so hardware/gesture Back from any subscreen pops back to main settings cleanly
+    BackHandler(enabled = true, onBack = handleBack)
+
     if (showAccountSyncScreen || showAccountSyncByVm) {
         AccountCloudSyncScreen(
             viewModel = viewModel,
@@ -152,18 +166,6 @@ fun SettingsScreen(
         }
         else -> { /* Show main settings list */ }
     }
-
-    val handleBack = {
-        if (activeSubScreen != SettingsSubScreen.NONE) {
-            activeSubScreen = SettingsSubScreen.NONE
-        } else {
-            showAccountSyncScreen = false
-            viewModel.closeAccountSync()
-            onBackClick()
-        }
-    }
-
-    BackHandler(onBack = handleBack)
 
     var activeSheetTitle by remember { mutableStateOf<String?>(null) }
     var activeSheetDescription by remember { mutableStateOf<String?>(null) }

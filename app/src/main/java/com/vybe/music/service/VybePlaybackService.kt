@@ -24,6 +24,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.vybe.music.data.audio.VybeAudioEffectsManager
@@ -51,6 +53,7 @@ class VybePlaybackService : MediaSessionService() {
     private var lastErrorTrackId: String? = null
     private var errorRetryCount = 0
     private var bufferingWatchdogJob: Job? = null
+    private val isRecoveringTrack = java.util.concurrent.atomic.AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -58,7 +61,7 @@ class VybePlaybackService : MediaSessionService() {
         try {
             createNotificationChannel()
 
-            val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            val youtubeHttpDataSourceFactory = DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setUserAgent(YouTubeAudioExtractor.YOUTUBE_STREAM_USER_AGENT)
                 .setDefaultRequestProperties(
@@ -70,7 +73,20 @@ class VybePlaybackService : MediaSessionService() {
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(20000)
 
-            val chunkedHttpFactory = YouTubeChunkedDataSourceFactory(httpDataSourceFactory)
+            val standardHttpDataSourceFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(
+                    mapOf(
+                        "Accept" to "*/*"
+                    )
+                )
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(20000)
+
+            val chunkedHttpFactory = YouTubeChunkedDataSourceFactory(
+                httpDataSourceFactory = youtubeHttpDataSourceFactory,
+                standardHttpDataSourceFactory = standardHttpDataSourceFactory
+            )
             val upstreamDataSourceFactory = DefaultDataSource.Factory(this, chunkedHttpFactory)
 
             // ── Persistent 250MB SimpleCache with customCacheKey = track.id ──
@@ -87,6 +103,30 @@ class VybePlaybackService : MediaSessionService() {
 
             val defaultMediaSourceFactory = DefaultMediaSourceFactory(this)
                 .setDataSourceFactory(cacheDataSourceFactory)
+
+            val mediaSourceFactory = object : MediaSource.Factory {
+                override fun createMediaSource(mediaItem: androidx.media3.common.MediaItem): MediaSource {
+                    val audioUrl = mediaItem.mediaMetadata.extras?.getString("video_audio_url")
+                    val videoUri = mediaItem.localConfiguration?.uri
+                    if (!audioUrl.isNullOrBlank() && videoUri != null && audioUrl != videoUri.toString()) {
+                        Log.i("VybePlaybackService", "Creating MergingMediaSource for unified video+audio stream from exact same videoId")
+                        val videoItem = mediaItem.buildUpon().setUri(videoUri).build()
+                        val audioItem = mediaItem.buildUpon().setUri(audioUrl).build()
+                        val videoSource = defaultMediaSourceFactory.createMediaSource(videoItem)
+                        val audioSource = defaultMediaSourceFactory.createMediaSource(audioItem)
+                        return MergingMediaSource(true, true, videoSource, audioSource)
+                    }
+                    return defaultMediaSourceFactory.createMediaSource(mediaItem)
+                }
+
+                override fun getSupportedTypes(): IntArray = defaultMediaSourceFactory.supportedTypes
+                override fun setDrmSessionManagerProvider(drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider) = apply {
+                    defaultMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                }
+                override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy) = apply {
+                    defaultMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                }
+            }
 
             val musicAudioAttributes = AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -109,7 +149,7 @@ class VybePlaybackService : MediaSessionService() {
                 .build()
 
             val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-                .setMediaSourceFactory(defaultMediaSourceFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
                 .setLoadControl(loadControl)
                 .setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 .setAudioAttributes(musicAudioAttributes, /* handleAudioFocus = */ true)
@@ -133,6 +173,21 @@ class VybePlaybackService : MediaSessionService() {
                     exoPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f)
                     lastErrorTrackId = null
                     errorRetryCount = 0
+                    isRecoveringTrack.set(false)
+                    val host = mediaItem?.localConfiguration?.uri?.host ?: "unknown"
+                    Log.i(
+                        "VybePlayback",
+                        "Track start id=${mediaItem?.mediaId} host=$host state=${exoPlayer.playbackState} playWhenReady=${exoPlayer.playWhenReady} suppression=${exoPlayer.playbackSuppressionReason} isPlaying=${exoPlayer.isPlaying} session=${exoPlayer.audioSessionId}"
+                    )
+                }
+
+                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                    val item = exoPlayer.currentMediaItem
+                    val host = item?.localConfiguration?.uri?.host ?: "unknown"
+                    Log.i(
+                        "VybePlayback",
+                        "SuppressionChanged suppression=$playbackSuppressionReason state=${exoPlayer.playbackState} playWhenReady=${exoPlayer.playWhenReady} isPlaying=${exoPlayer.isPlaying} host=$host session=${exoPlayer.audioSessionId}"
+                    )
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -168,23 +223,39 @@ class VybePlaybackService : MediaSessionService() {
                     val trackId = currentItem?.mediaId ?: return
                     val resumePos = maxOf(0L, exoPlayer.currentPosition)
 
-                    // ── Automatic Stream Drop / 403 Recovery (Never Silently Quit) ──
+                    // ── Single-Owner Automatic Stream Drop / 403 Recovery (Atomic Guard) ──
                     if (isRecoverable) {
+                        if (!isRecoveringTrack.compareAndSet(false, true)) {
+                            Log.w(TAG, "Stream recovery already in progress for '$trackId', ignoring duplicate trigger")
+                            return
+                        }
+
                         if (trackId != lastErrorTrackId) {
                             lastErrorTrackId = trackId
                             errorRetryCount = 0
                         }
 
-                        if (errorRetryCount < 2) {
+                        if (errorRetryCount < 3) {
                             errorRetryCount++
-                            Log.i(TAG, "Stream drop / 403 recovery attempt $errorRetryCount for '$trackId' at ${resumePos}ms...")
+                            val failingClient = YouTubeAudioExtractor.getClientNameForTrack(trackId)
+                            Log.i(TAG, "Single-owner recovery attempt $errorRetryCount for '$trackId' [httpCode=$httpCode, failingClient=$failingClient] at ${resumePos}ms...")
+
+                            val itag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
+                            val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(trackId, itag)
+                            VybeMediaCache.evictCacheKey(this@VybePlaybackService, cacheKey)
+                            VybeMediaCache.evictCacheKey(this@VybePlaybackService, trackId)
+
+                            if (httpCode == 403) {
+                                // Exclude/skip failing client on retry
+                                YouTubeAudioExtractor.blacklistClientForTrack(trackId, failingClient)
+                            }
 
                             // Invalidate stale stream URL in cache
                             YouTubeAudioExtractor.invalidateStream(trackId)
 
                             serviceScope.launch {
-                                delay(errorRetryCount * 300L)
                                 try {
+                                    delay(errorRetryCount * 250L)
                                     val dummyTrack = Track(
                                         id = trackId,
                                         title = currentItem.mediaMetadata.title?.toString() ?: "",
@@ -193,7 +264,18 @@ class VybePlaybackService : MediaSessionService() {
                                         durationMs = 0L,
                                         artworkUrl = currentItem.mediaMetadata.artworkUri?.toString() ?: ""
                                     )
-                                    val freshUrl = YouTubeAudioExtractor.extractAudioStream(dummyTrack, AudioQuality.MAX, forceRefresh = true)
+
+                                    val fallbackCandidate = if (httpCode == 403) {
+                                        YouTubeAudioExtractor.getNextFallbackStream(trackId, failedHttpCode = 403)
+                                    } else null
+
+                                    val freshUrl = fallbackCandidate?.url ?: YouTubeAudioExtractor.extractAudioStream(
+                                        dummyTrack,
+                                        AudioQuality.MAX,
+                                        forceRefresh = true,
+                                        excludeClient = if (httpCode == 403) failingClient else null
+                                    )
+
                                     if (!freshUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(freshUrl)) {
                                         withContext(Dispatchers.Main) {
                                             val itag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
@@ -209,14 +291,20 @@ class VybePlaybackService : MediaSessionService() {
                                             exoPlayer.playWhenReady = true
                                             exoPlayer.volume = 1f
                                             exoPlayer.play()
-                                            Log.i(TAG, "Successfully resumed playback after stream recovery for '$trackId'")
+                                            Log.i(TAG, "Successfully resumed playback after single-owner recovery for '$trackId' at ${resumePos}ms")
                                         }
+                                    } else {
+                                        Log.e(TAG, "Single-owner recovery found no playable stream for '$trackId'")
                                     }
                                 } catch (e: Exception) {
                                     Log.e(TAG, "Failed stream recovery: ${e.message}", e)
+                                } finally {
+                                    isRecoveringTrack.set(false)
                                 }
                             }
                             return
+                        } else {
+                            isRecoveringTrack.set(false)
                         }
                     }
                 }
@@ -238,42 +326,58 @@ class VybePlaybackService : MediaSessionService() {
                                             "Stream stalled in STATE_BUFFERING for >8s on track '${currentItem.mediaMetadata.title}' (id=$trackId, pos=${resumePos}ms). Triggering fallback..."
                                         )
 
-                                        var fallbackItag = -1
-                                        val targetUrl = withContext(Dispatchers.IO) {
-                                            val fallback = YouTubeAudioExtractor.getNextFallbackStream(trackId)
-                                            if (fallback != null) {
-                                                fallbackItag = fallback.itag
-                                                fallback.url
-                                            } else {
-                                                YouTubeAudioExtractor.invalidateStream(trackId)
-                                                val dummy = Track(
-                                                    id = trackId,
-                                                    title = currentItem.mediaMetadata.title?.toString() ?: "",
-                                                    artist = currentItem.mediaMetadata.artist?.toString() ?: "",
-                                                    album = currentItem.mediaMetadata.albumTitle?.toString() ?: "",
-                                                    durationMs = 0L,
-                                                    artworkUrl = currentItem.mediaMetadata.artworkUri?.toString() ?: ""
-                                                )
-                                                val url = YouTubeAudioExtractor.extractAudioStream(dummy, AudioQuality.MAX, forceRefresh = true)
-                                                fallbackItag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
-                                                url
-                                            }
+                                        if (!isRecoveringTrack.compareAndSet(false, true)) {
+                                            Log.d(TAG, "Watchdog: Recovery already in progress, skipping watchdog fallback")
+                                            return@launch
                                         }
 
-                                        if (!targetUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(targetUrl)) {
-                                            val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(trackId, fallbackItag)
-                                            val newMediaItem = currentItem.buildUpon()
-                                                .setUri(targetUrl)
-                                                .setCustomCacheKey(cacheKey)
-                                                .build()
-                                            val curIndex = exoPlayer.currentMediaItemIndex
-                                            exoPlayer.replaceMediaItem(curIndex, newMediaItem)
-                                            exoPlayer.seekTo(curIndex, resumePos)
-                                            exoPlayer.prepare()
-                                            exoPlayer.playWhenReady = true
-                                            exoPlayer.volume = 1f
-                                            exoPlayer.play()
-                                            Log.i("VybeAudio", "Successfully resumed playback via fallback stream for '$trackId'")
+                                        try {
+                                            val curItag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
+                                            VybeMediaCache.evictCacheKey(
+                                                this@VybePlaybackService,
+                                                YouTubeAudioExtractor.getCacheKeyForTrack(trackId, curItag)
+                                            )
+                                            VybeMediaCache.evictCacheKey(this@VybePlaybackService, trackId)
+
+                                            var fallbackItag = -1
+                                            val targetUrl = withContext(Dispatchers.IO) {
+                                                val fallback = YouTubeAudioExtractor.getNextFallbackStream(trackId)
+                                                if (fallback != null) {
+                                                    fallbackItag = fallback.itag
+                                                    fallback.url
+                                                } else {
+                                                    YouTubeAudioExtractor.invalidateStream(trackId)
+                                                    val dummy = Track(
+                                                        id = trackId,
+                                                        title = currentItem.mediaMetadata.title?.toString() ?: "",
+                                                        artist = currentItem.mediaMetadata.artist?.toString() ?: "",
+                                                        album = currentItem.mediaMetadata.albumTitle?.toString() ?: "",
+                                                        durationMs = 0L,
+                                                        artworkUrl = currentItem.mediaMetadata.artworkUri?.toString() ?: ""
+                                                    )
+                                                    val url = YouTubeAudioExtractor.extractAudioStream(dummy, AudioQuality.MAX, forceRefresh = true)
+                                                    fallbackItag = YouTubeAudioExtractor.getCachedTrackItag(trackId)
+                                                    url
+                                                }
+                                            }
+
+                                            if (!targetUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(targetUrl)) {
+                                                val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(trackId, fallbackItag)
+                                                val newMediaItem = currentItem.buildUpon()
+                                                    .setUri(targetUrl)
+                                                    .setCustomCacheKey(cacheKey)
+                                                    .build()
+                                                val curIndex = exoPlayer.currentMediaItemIndex
+                                                exoPlayer.replaceMediaItem(curIndex, newMediaItem)
+                                                exoPlayer.seekTo(curIndex, resumePos)
+                                                exoPlayer.prepare()
+                                                exoPlayer.playWhenReady = true
+                                                exoPlayer.volume = 1f
+                                                exoPlayer.play()
+                                                Log.i("VybeAudio", "Successfully resumed playback via fallback stream for '$trackId'")
+                                            }
+                                        } finally {
+                                            isRecoveringTrack.set(false)
                                         }
                                     }
                                 }
@@ -282,7 +386,12 @@ class VybePlaybackService : MediaSessionService() {
                         Player.STATE_READY -> {
                             bufferingWatchdogJob?.cancel()
                             exoPlayer.volume = 1f
-                            Log.d(TAG, "ExoPlayer: Stream ready, playing=${exoPlayer.isPlaying}, items=${exoPlayer.mediaItemCount}")
+                            val curItem = exoPlayer.currentMediaItem
+                            val host = curItem?.localConfiguration?.uri?.host ?: "unknown"
+                            Log.i(
+                                "VybePlayback",
+                                "STATE_READY id=${curItem?.mediaId} host=$host playWhenReady=${exoPlayer.playWhenReady} suppression=${exoPlayer.playbackSuppressionReason} isPlaying=${exoPlayer.isPlaying} session=${exoPlayer.audioSessionId}"
+                            )
                         }
                         Player.STATE_ENDED -> {
                             bufferingWatchdogJob?.cancel()

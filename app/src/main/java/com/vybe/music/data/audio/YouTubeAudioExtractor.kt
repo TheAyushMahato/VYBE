@@ -29,20 +29,87 @@ data class StreamCandidate(
     val bitrate: Int,
     val sampleRate: Int,
     val source: String,
-    val label: String
+    val label: String,
+    val clientName: String = "ANDROID_VR",
+    val userAgent: String = YouTubeAudioExtractor.ANDROID_VR_USER_AGENT
 )
 
 /**
  * Extracts and resolves the highest possible audio quality stream for tracks.
- * - Extracts YouTube InnerTube unthrottled adaptive audio streams.
+ * - Extracts YouTube InnerTube unthrottled adaptive audio streams with ANDROID_VR as #1 primary client.
  * - Prioritizes standard, universally playable streams: Opus (itag 251, 48kHz) -> AAC (itag 140, 44.1kHz).
- * - Avoids blindly picking Premium-only or restricted itags (774/141).
- * - Automatically falls back to high-fidelity 320kbps official studio streams or local URIs if playback fails.
+ * - Propagates exact client User-Agent matching the extracting client.
+ * - Automatically falls back to secondary clients (TVHTML5 / IOS / WEB_REMIX) or 320kbps studio master on 403.
  */
 object YouTubeAudioExtractor {
     private const val TAG = "VYBE_PLAYER"
     private const val DES_KEY = "38346591"
-    const val YOUTUBE_STREAM_USER_AGENT = "Mozilla/5.0 (Linux; Android 12; Quest 3)"
+
+    // Exact Oculus Quest 3 User-Agent for ANDROID_VR client
+    const val ANDROID_VR_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    const val YOUTUBE_STREAM_USER_AGENT = ANDROID_VR_USER_AGENT
+
+    data class InnerTubeClient(
+        val name: String,
+        val version: String,
+        val clientNumber: String,
+        val userAgent: String,
+        val deviceMake: String? = null,
+        val deviceModel: String? = null,
+        val osName: String? = null,
+        val osVersion: String? = null,
+        val androidSdkVersion: Int? = null,
+        val origin: String? = null
+    )
+
+    val CLIENT_ANDROID_VR = InnerTubeClient(
+        name = "ANDROID_VR",
+        version = "1.61.48",
+        clientNumber = "28",
+        userAgent = ANDROID_VR_USER_AGENT,
+        deviceMake = "Oculus",
+        deviceModel = "Quest 3",
+        osName = "Android",
+        osVersion = "12L",
+        androidSdkVersion = 32
+    )
+
+    val CLIENT_TVHTML5 = InnerTubeClient(
+        name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+        version = "2.0",
+        clientNumber = "85",
+        userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 5.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/2.2 Chrome/69.0.3497.106 TV Safari/537.36",
+        deviceMake = "Samsung",
+        deviceModel = "SmartTV",
+        osName = "Tizen"
+    )
+
+    val CLIENT_IOS = InnerTubeClient(
+        name = "IOS",
+        version = "19.29.1",
+        clientNumber = "5",
+        userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X; en_US)",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2",
+        osName = "iOS",
+        osVersion = "17.5.1.21F90"
+    )
+
+    val CLIENT_WEB_REMIX = InnerTubeClient(
+        name = "WEB_REMIX",
+        version = "1.20231201.01.00",
+        clientNumber = "67",
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        osName = "Windows",
+        origin = "https://music.youtube.com"
+    )
+
+    val INNER_TUBE_CLIENTS = listOf(
+        CLIENT_ANDROID_VR,
+        CLIENT_TVHTML5,
+        CLIENT_IOS,
+        CLIENT_WEB_REMIX
+    )
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -60,6 +127,37 @@ object YouTubeAudioExtractor {
     private val formatInfoCache = ConcurrentHashMap<String, AudioTrackFormatInfo>()
     private val trackCandidatesMap = ConcurrentHashMap<String, List<StreamCandidate>>()
     private val currentCandidateIndexMap = ConcurrentHashMap<String, Int>()
+
+    private val trackUserAgentMap = ConcurrentHashMap<String, String>()
+    private val trackClientNameMap = ConcurrentHashMap<String, String>()
+    private val trackBlacklistedClientsMap = ConcurrentHashMap<String, MutableSet<String>>()
+    private val urlUserAgentMap = ConcurrentHashMap<String, String>()
+    private val urlClientNameMap = ConcurrentHashMap<String, String>()
+
+    fun getUserAgentForTrack(trackId: String): String {
+        return trackUserAgentMap[trackId] ?: ANDROID_VR_USER_AGENT
+    }
+
+    fun getClientNameForTrack(trackId: String): String {
+        return trackClientNameMap[trackId] ?: "ANDROID_VR"
+    }
+
+    fun getUserAgentForUrl(url: String): String {
+        return urlUserAgentMap[url] ?: ANDROID_VR_USER_AGENT
+    }
+
+    fun getClientNameForUrl(url: String): String {
+        return urlClientNameMap[url] ?: "ANDROID_VR"
+    }
+
+    fun blacklistClientForTrack(trackId: String, clientName: String) {
+        trackBlacklistedClientsMap.computeIfAbsent(trackId) { ConcurrentHashMap.newKeySet() }.add(clientName)
+        Log.i(TAG, "Blacklisted client '$clientName' for track '$trackId'")
+    }
+
+    fun isClientBlacklisted(trackId: String, clientName: String): Boolean {
+        return trackBlacklistedClientsMap[trackId]?.contains(clientName) == true
+    }
 
     val REJECTED_UNOFFICIAL_KEYWORDS = listOf(
         "sped up", "speed up", "slowed", "reverb", "nightcore", "8d", "tiktok", "chipmunk",
@@ -88,12 +186,25 @@ object YouTubeAudioExtractor {
         trackCandidatesMap.remove(trackId)
         currentCandidateIndexMap.remove(trackId)
         trackVideoIdCache.remove(trackId)
+        trackUserAgentMap.remove(trackId)
+        trackClientNameMap.remove(trackId)
     }
 
     fun getCachedStreamUrl(trackId: String): String? {
         val now = System.currentTimeMillis()
         val cached = streamUrlCache[trackId]
-        return if (cached != null && now < cached.expiresAtMillis) cached.url else null
+        if (cached != null) {
+            if (now < cached.expiresAtMillis && !isGoogleVideoUrlExpired(cached.url)) {
+                return cached.url
+            } else {
+                streamUrlCache.remove(trackId)
+            }
+        }
+        val fallback = audioStreamCache[trackId]
+        if (fallback != null && !isGoogleVideoUrlExpired(fallback)) {
+            return fallback
+        }
+        return null
     }
 
     fun splitArtists(artist: String): List<String> {
@@ -241,6 +352,14 @@ object YouTubeAudioExtractor {
         return score
     }
 
+    fun isGoogleVideoUrlExpired(url: String?): Boolean {
+        if (url.isNullOrBlank() || !url.contains("googlevideo.com")) return false
+        val match = Regex("[&?]expire=(\\d+)").find(url) ?: return false
+        val expireSec = match.groupValues[1].toLongOrNull() ?: return false
+        val nowSec = System.currentTimeMillis() / 1000L
+        return expireSec <= nowSec + 60L
+    }
+
     fun isPreviewUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val u = url.lowercase()
@@ -264,10 +383,14 @@ object YouTubeAudioExtractor {
 
     fun getCachedAudioStream(trackId: String): String? {
         val entry = streamUrlCache[trackId]
-        if (entry != null && System.currentTimeMillis() < entry.expiresAtMillis) {
+        if (entry != null && System.currentTimeMillis() < entry.expiresAtMillis && !isGoogleVideoUrlExpired(entry.url)) {
             return entry.url
         }
-        return audioStreamCache[trackId]
+        val fallback = audioStreamCache[trackId]
+        if (fallback != null && !isGoogleVideoUrlExpired(fallback)) {
+            return fallback
+        }
+        return null
     }
 
     fun clearCache() {
@@ -298,13 +421,14 @@ object YouTubeAudioExtractor {
         val currentIdx = currentCandidateIndexMap[trackId] ?: 0
         val currentCandidate = candidates.getOrNull(currentIdx)
 
-        // If a YouTube stream failed with HTTP 403 (e.g. IP-binding or token challenge),
-        // all YouTube streams for this video ID will fail with 403. Skip directly to non-YouTube streams.
-        val skipYouTube = failedHttpCode == 403 && currentCandidate?.source == "YOUTUBE"
+        if (failedHttpCode == 403 && currentCandidate != null) {
+            blacklistClientForTrack(trackId, currentCandidate.clientName)
+        }
 
         var nextIdx = currentIdx + 1
-        if (skipYouTube) {
-            while (nextIdx < candidates.size && candidates[nextIdx].source == "YOUTUBE") {
+        if (failedHttpCode == 403 && currentCandidate?.source == "YOUTUBE") {
+            // Skip candidates that use the blacklisted client
+            while (nextIdx < candidates.size && (candidates[nextIdx].clientName == currentCandidate.clientName || isClientBlacklisted(trackId, candidates[nextIdx].clientName))) {
                 nextIdx++
             }
         }
@@ -317,6 +441,10 @@ object YouTubeAudioExtractor {
         if (nextIdx < candidates.size) {
             currentCandidateIndexMap[trackId] = nextIdx
             val next = candidates[nextIdx]
+            trackUserAgentMap[trackId] = next.userAgent
+            trackClientNameMap[trackId] = next.clientName
+            urlUserAgentMap[next.url] = next.userAgent
+            urlClientNameMap[next.url] = next.clientName
             formatInfoCache[trackId] = AudioTrackFormatInfo(
                 codec = next.label.substringBefore(" •"),
                 bitrateKbps = next.bitrate,
@@ -324,7 +452,7 @@ object YouTubeAudioExtractor {
                 channelCount = 2,
                 label = next.label
             )
-            Log.i(TAG, "Selected fallback candidate #${nextIdx + 1}/${candidates.size} for track $trackId [source=${next.source}, itag=${next.itag}, mime=${next.mimeType}, bitrate=${next.bitrate}kbps]: ${next.url}")
+            Log.i(TAG, "Selected fallback candidate #${nextIdx + 1}/${candidates.size} for track $trackId [client=${next.clientName}, source=${next.source}, itag=${next.itag}, mime=${next.mimeType}, bitrate=${next.bitrate}kbps]: ${next.url}")
             return next
         }
         return null
@@ -337,8 +465,12 @@ object YouTubeAudioExtractor {
     suspend fun extractAudioStream(
         track: Track,
         quality: AudioQuality = AudioQuality.MAX,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludeClient: String? = null
     ): String? = withContext(Dispatchers.IO) {
+        if (!excludeClient.isNullOrBlank()) {
+            blacklistClientForTrack(track.id, excludeClient)
+        }
         val cacheKey = "${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}_${quality.name}"
         val now = System.currentTimeMillis()
         if (forceRefresh) {
@@ -350,7 +482,7 @@ object YouTubeAudioExtractor {
             currentCandidateIndexMap.remove(track.id)
         } else {
             val cached = streamUrlCache[cacheKey] ?: streamUrlCache[track.id]
-            if (cached != null && now < cached.expiresAtMillis) {
+            if (cached != null && now < cached.expiresAtMillis && !isGoogleVideoUrlExpired(cached.url)) {
                 Log.d(TAG, "Returning cached 2-hr TTL audio stream for: ${track.title} [${quality.name}]")
                 return@withContext cached.url
             }
@@ -361,7 +493,7 @@ object YouTubeAudioExtractor {
         // 1. Direct official studio 320kbps audio extraction with DES stream decryption (High-Fi 320kbps Studio Master)
         // Strictly prioritized first for clean studio quality, instant seeking, and zero 403 buffer stalls
         val isExplicitYouTubeVideo = track.album.startsWith("YouTube") || track.album.contains("Uploaded by")
-        if (!isExplicitYouTubeVideo) {
+        if (!isExplicitYouTubeVideo && !isClientBlacklisted(track.id, "STUDIO_320")) {
             try {
                 val directStream = resolveOfficialStudioStream(track.title, track.artist)
                 if (!directStream.isNullOrBlank()) {
@@ -373,7 +505,9 @@ object YouTubeAudioExtractor {
                             bitrate = 320,
                             sampleRate = 44100,
                             source = "STUDIO_320",
-                            label = "AAC • 320 kbps • 44.1 kHz"
+                            label = "AAC • 320 kbps • 44.1 kHz",
+                            clientName = "STUDIO_320",
+                            userAgent = ""
                         )
                     )
                 }
@@ -384,7 +518,7 @@ object YouTubeAudioExtractor {
 
         // 2. YouTube Streams (for explicit YouTube videos or tracks not available in studio master)
         try {
-            val ytStreams = extractAllYouTubeAdaptiveStreams(track, quality)
+            val ytStreams = extractAllYouTubeAdaptiveStreams(track, quality, excludeClient = excludeClient)
             for (yt in ytStreams) {
                 // Strictly exclude low-bitrate streams (< 96 kbps) so we NEVER downgrade to 53kbps
                 val eff = if (yt.averageBitrate > 0) yt.averageBitrate else yt.bitrate
@@ -401,7 +535,9 @@ object YouTubeAudioExtractor {
                         bitrate = kbps,
                         sampleRate = yt.sampleRate,
                         source = "YOUTUBE",
-                        label = "$codec • $kbps kbps • $rateStr"
+                        label = "$codec • $kbps kbps • $rateStr",
+                        clientName = yt.clientName,
+                        userAgent = yt.userAgent
                     )
                 )
             }
@@ -409,8 +545,8 @@ object YouTubeAudioExtractor {
             Log.w(TAG, "YouTube adaptive audio extraction error for '${track.title}': ${e.message}")
         }
 
-        // 3. Fall back to existing track mediaUri ONLY if it is a genuine full-length stream, NEVER a 30s preview
-        if (track.mediaUri.isNotBlank() && !isPreviewUrl(track.mediaUri)) {
+        // 3. Fall back to existing track mediaUri ONLY if it is a genuine full-length stream, NEVER a 30s preview and NEVER an expired googlevideo URL
+        if (track.mediaUri.isNotBlank() && !isPreviewUrl(track.mediaUri) && !isGoogleVideoUrlExpired(track.mediaUri)) {
             val is320 = track.mediaUri.contains("_320")
             candidatesList.add(
                 StreamCandidate(
@@ -420,7 +556,9 @@ object YouTubeAudioExtractor {
                     bitrate = if (is320) 320 else 256,
                     sampleRate = 44100,
                     source = "ORIGINAL",
-                    label = if (is320) "AAC • 320 kbps • 44.1 kHz" else "AAC • 256 kbps • 44.1 kHz"
+                    label = if (is320) "AAC • 320 kbps • 44.1 kHz" else "AAC • 256 kbps • 44.1 kHz",
+                    clientName = "ORIGINAL",
+                    userAgent = ANDROID_VR_USER_AGENT
                 )
             )
         }
@@ -451,6 +589,10 @@ object YouTubeAudioExtractor {
         streamUrlCache[track.id] = CachedStream(chosen.url, ttl)
         audioStreamCache[cacheKey] = chosen.url
         audioStreamCache[track.id] = chosen.url
+        trackUserAgentMap[track.id] = chosen.userAgent
+        trackClientNameMap[track.id] = chosen.clientName
+        urlUserAgentMap[chosen.url] = chosen.userAgent
+        urlClientNameMap[chosen.url] = chosen.clientName
         formatInfoCache[track.id] = AudioTrackFormatInfo(
             codec = chosen.label.substringBefore(" •"),
             bitrateKbps = chosen.bitrate,
@@ -459,7 +601,7 @@ object YouTubeAudioExtractor {
             label = chosen.label
         )
 
-        Log.i(TAG, "Resolved stream for '${track.title}' [source=${chosen.source}, itag=${chosen.itag}, mime=${chosen.mimeType}, bitrate=${chosen.bitrate}kbps]: ${chosen.url}")
+        Log.i(TAG, "Resolved stream for '${track.title}' [client=${chosen.clientName}, source=${chosen.source}, itag=${chosen.itag}, mime=${chosen.mimeType}, bitrate=${chosen.bitrate}kbps]: ${chosen.url}")
         return@withContext chosen.url
     }
 
@@ -502,10 +644,16 @@ object YouTubeAudioExtractor {
         val sampleRate: Int,
         val url: String,
         val isOpus: Boolean,
-        val isAac: Boolean
+        val isAac: Boolean,
+        val clientName: String = "ANDROID_VR",
+        val userAgent: String = ANDROID_VR_USER_AGENT
     )
 
-    private fun extractAllYouTubeAdaptiveStreams(track: Track, quality: AudioQuality): List<AdaptiveAudioStream> {
+    private fun extractAllYouTubeAdaptiveStreams(
+        track: Track,
+        quality: AudioQuality,
+        excludeClient: String? = null
+    ): List<AdaptiveAudioStream> {
         val directId = if (track.id.length == 11 && track.id.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) track.id else null
         val cachedVid = trackVideoIdCache[track.id]
             ?: directId
@@ -563,25 +711,52 @@ object YouTubeAudioExtractor {
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
 
-        val watchHtml = httpClient.newCall(watchRequest).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.string() else null
-        } ?: ""
+        val watchHtml = try {
+            httpClient.newCall(watchRequest).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (_: Exception) { null } ?: ""
 
         val visitorPattern = Pattern.compile("\"(?:VISITOR_DATA|visitorData)\":\"([^\"]+)\"")
         val vMatcher = visitorPattern.matcher(watchHtml)
         val visitorData = if (vMatcher.find()) vMatcher.group(1) else null
 
-        // Step 2: POST player API using ANDROID_VR client (Oculus Quest 3)
+        // Step 2: Try InnerTube clients in priority order: ANDROID_VR -> TVHTML5 -> IOS -> WEB_REMIX
+        for (client in INNER_TUBE_CLIENTS) {
+            if (client.name == excludeClient || isClientBlacklisted(track.id, client.name)) {
+                Log.d(TAG, "Skipping excluded/blacklisted client '${client.name}' for track '${track.id}'")
+                continue
+            }
+
+            val streams = fetchStreamsWithClient(videoId, visitorData, client, quality)
+            if (streams.isNotEmpty()) {
+                Log.i(TAG, "Successfully extracted ${streams.size} streams using client '${client.name}' for '${track.title}'")
+                return streams
+            }
+        }
+
+        return emptyList()
+    }
+
+    private fun fetchStreamsWithClient(
+        videoId: String,
+        visitorData: String?,
+        client: InnerTubeClient,
+        quality: AudioQuality
+    ): List<AdaptiveAudioStream> {
         val playerUrl = "https://www.youtube.com/youtubei/v1/player"
         val payload = JsonObject().apply {
             val contextObj = JsonObject().apply {
                 val clientObj = JsonObject().apply {
-                    addProperty("clientName", "ANDROID_VR")
-                    addProperty("clientVersion", "1.65.10")
-                    addProperty("deviceMake", "Oculus")
-                    addProperty("deviceModel", "Quest 3")
-                    addProperty("osName", "Android")
-                    addProperty("osVersion", "12")
+                    addProperty("clientName", client.name)
+                    addProperty("clientVersion", client.version)
+                    if (client.deviceMake != null) addProperty("deviceMake", client.deviceMake)
+                    if (client.deviceModel != null) addProperty("deviceModel", client.deviceModel)
+                    if (client.osName != null) addProperty("osName", client.osName)
+                    if (client.osVersion != null) addProperty("osVersion", client.osVersion)
+                    if (client.androidSdkVersion != null) addProperty("androidSdkVersion", client.androidSdkVersion)
+                    addProperty("hl", "en")
+                    addProperty("gl", "US")
                 }
                 add("client", clientObj)
             }
@@ -592,9 +767,13 @@ object YouTubeAudioExtractor {
         val requestBuilder = Request.Builder()
             .url(playerUrl)
             .header("Content-Type", "application/json")
-            .header("User-Agent", YOUTUBE_STREAM_USER_AGENT)
-            .header("X-Youtube-Client-Name", "28")
-            .header("X-Youtube-Client-Version", "1.65.10")
+            .header("User-Agent", client.userAgent)
+            .header("X-Youtube-Client-Name", client.clientNumber)
+            .header("X-Youtube-Client-Version", client.version)
+
+        if (!client.origin.isNullOrBlank()) {
+            requestBuilder.header("Origin", client.origin)
+        }
 
         if (!visitorData.isNullOrBlank()) {
             requestBuilder.header("X-Goog-Visitor-Id", visitorData)
@@ -603,8 +782,13 @@ object YouTubeAudioExtractor {
         val reqBody = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         requestBuilder.post(reqBody)
 
-        val playerResponse = httpClient.newCall(requestBuilder.build()).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.string() else null
+        val playerResponse = try {
+            httpClient.newCall(requestBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Player API call failed for client '${client.name}': ${e.message}")
+            null
         } ?: return emptyList()
 
         val pRoot = try {
@@ -644,7 +828,9 @@ object YouTubeAudioExtractor {
                     sampleRate = sampleRate,
                     url = url,
                     isOpus = isOpus,
-                    isAac = isAac
+                    isAac = isAac,
+                    clientName = client.name,
+                    userAgent = client.userAgent
                 )
             )
         }
@@ -674,7 +860,9 @@ object YouTubeAudioExtractor {
                                 sampleRate = sampleRate,
                                 url = url,
                                 isOpus = false,
-                                isAac = true
+                                isAac = true,
+                                clientName = client.name,
+                                userAgent = client.userAgent
                             )
                         )
                     }

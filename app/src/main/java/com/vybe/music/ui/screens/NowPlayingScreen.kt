@@ -127,6 +127,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.vybe.music.R
 import com.vybe.music.model.AudioQuality
 import com.vybe.music.model.AudioTrackFormatInfo
@@ -264,6 +267,8 @@ fun NowPlayingScreen(
     streamingQuality: AudioQuality = AudioQuality.MAX,
     onQualitySelected: (AudioQuality) -> Unit = {},
     viewModel: PlayerViewModel? = null,
+    onNavigateToArtist: ((String) -> Unit)? = null,
+    onNavigateToAlbum: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (track == null) return
@@ -309,14 +314,21 @@ fun NowPlayingScreen(
     var showAddToPlaylistSheet by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
+    // System Back Handler: close sub-sheets first, then collapse expanded player
+    BackHandler(enabled = true) {
+        when {
+            showSleepTimerDialog -> showSleepTimerDialog = false
+            showAddToPlaylistSheet -> showAddToPlaylistSheet = false
+            showOverflowSheet -> showOverflowSheet = false
+            else -> onCollapseClick()
+        }
+    }
+
     val playerBlur by animateDpAsState(
         targetValue = if (showOverflowSheet) 20.dp else 0.dp,
         animationSpec = tween(durationMillis = 250),
         label = "overflowBlur"
     )
-
-    val currentPosMs = playbackPositionState?.collectAsState()?.value ?: playbackPositionMs
-    val totalDurMs = durationState?.collectAsState()?.value ?: durationMs
 
     // ── Animated colour palette (700ms crossfade on track change) ──────────
     val animatedDominant by animateColorAsState(
@@ -379,31 +391,6 @@ fun NowPlayingScreen(
         ),
         label = "backdrop_scale"
     )
-
-    // ── Seek state ──────────────────────────────────────────────────────────
-    var isDraggingSlider by remember { mutableStateOf(false) }
-    var dragSliderFraction by remember { mutableFloatStateOf(0f) }
-    var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
-    var pendingSeekTime by remember { mutableStateOf(0L) }
-
-    LaunchedEffect(currentPosMs) {
-        val pending = pendingSeekMs
-        if (pending != null) {
-            val diff = kotlin.math.abs(currentPosMs - pending)
-            val elapsed = System.currentTimeMillis() - pendingSeekTime
-            if (diff <= 1500L || elapsed > 1500L) {
-                pendingSeekMs = null
-            }
-        }
-    }
-
-    val currentDisplayMs = when {
-        isDraggingSlider -> (dragSliderFraction * totalDurMs).toLong()
-        pendingSeekMs != null -> pendingSeekMs!!
-        else -> currentPosMs
-    }
-    val currentFraction = if (totalDurMs > 0) (currentDisplayMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f) else 0f
-    val remainingMs = (totalDurMs - currentDisplayMs).coerceAtLeast(0L)
 
     // ── High-res artwork URL with reactive repair & hqdefault fallback ─────────
     val repairedUrl = com.vybe.music.data.ArtworkRepairManager.repairedUrls[track.id]
@@ -508,7 +495,7 @@ fun NowPlayingScreen(
                     )
             )
 
-            // ── Layer 4: Sharp hero poster (proportional 62% height, edge-to-edge from y = 0) ──
+            // ── Layer 4: Sharp hero poster / Native video stream (proportional 62% height, edge-to-edge from y = 0) ──
             // Soft BlendMode.DstIn alpha fade (0.00f..0.42f = 1.0f, 0.70f = 0.45f, 0.88f = 0.10f, 1.00f = 0.0f)
             // so the poster melts 100% invisibly into the background with zero gap above song title on tall screens.
             Box(
@@ -519,36 +506,108 @@ fun NowPlayingScreen(
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         drawContent()
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.00f to Color.Black,
-                                0.42f to Color.Black,
-                                0.70f to Color.Black.copy(alpha = 0.45f),
-                                0.88f to Color.Black.copy(alpha = 0.10f),
-                                1.00f to Color.Transparent
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
+                        if (!isVideoMode) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.00f to Color.Black,
+                                    0.42f to Color.Black,
+                                    0.70f to Color.Black.copy(alpha = 0.45f),
+                                    0.88f to Color.Black.copy(alpha = 0.10f),
+                                    1.00f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
                     }
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(highResArtworkUrl)
-                        .size(coil.size.Size.ORIGINAL)
-                        .precision(coil.size.Precision.EXACT)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = "${track.title} artwork",
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxSize()
+                val artworkAlpha by animateFloatAsState(
+                    targetValue = if (isVideoMode) 0f else 1f,
+                    animationSpec = tween(durationMillis = 280),
+                    label = "artworkAlpha"
                 )
+                if (artworkAlpha > 0.01f) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(highResArtworkUrl)
+                            .size(coil.size.Size.ORIGINAL)
+                            .precision(coil.size.Precision.EXACT)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = "${track.title} artwork",
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize(),
+                        alpha = artworkAlpha
+                    )
+                }
+            }
+        }
+
+        // ── 16:9 Rounded Inline Video Box Centered In Artwork Slot ──
+        val activeVideoPlayer = videoPlayer ?: player
+        if (isVideoMode && activeVideoPlayer != null) {
+            val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.60f)
+                    .padding(top = statusBarTop + 48.dp)
+                    .align(Alignment.TopCenter),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clipToBounds()
+                        .background(Color(0xFF0F0F12))
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            (LayoutInflater.from(ctx).inflate(R.layout.view_video_player, null, false) as PlayerView).apply {
+                                this.player = activeVideoPlayer
+                                useController = false
+                                controllerAutoShow = false
+                                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            }
+                        },
+                        update = { view ->
+                            if (view.player != activeVideoPlayer) {
+                                view.player = activeVideoPlayer
+                            }
+                        },
+                        onRelease = { view ->
+                            view.player = null
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Subtle CircularProgressIndicator inside 16:9 box while loading
+                    if (isVideoLoading || isYouTubeResolving) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.dp),
+                                color = Color.White,
+                                strokeWidth = 2.5.dp
+                            )
+                        }
+                    }
+                }
             }
         }
 
         // ── Layer 5: Top navigation header ────────────────────────────────────
         Row(
             modifier = Modifier
+                .zIndex(10f)
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(top = 6.dp, start = 20.dp, end = 20.dp, bottom = 12.dp),
@@ -558,7 +617,7 @@ fun NowPlayingScreen(
             // Collapse (Down chevron)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                     .vybeSpringClickable(pressedScale = 0.88f) {
@@ -571,7 +630,7 @@ fun NowPlayingScreen(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = "Collapse",
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
 
@@ -666,74 +725,91 @@ fun NowPlayingScreen(
                     )
                 }
 
-                // Like button: 50.dp circle with 22.dp icon and celebratory bounce
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
-                        .vybeSpringClickable(pressedScale = 0.85f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onFavoriteToggle()
-                        },
-                    contentAlignment = Alignment.Center
+                // 2 Circular Frosted Buttons (Left: Heart Like, Right: Download)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = if (isFavorite) "Unlike" else "Like",
-                        tint = animatedHeartColor,
+                    // Left circle: Heart (Like) button: 48.dp circle with 22.dp icon and celebratory bounce
+                    Box(
                         modifier = Modifier
-                            .size(22.dp)
-                            .graphicsLayer {
-                                scaleX = heartBounceScale.value
-                                scaleY = heartBounceScale.value
+                            .size(48.dp)
+                            .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
+                            .vybeSpringClickable(pressedScale = 0.85f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onFavoriteToggle()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Unlike" else "Like",
+                            tint = animatedHeartColor,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = heartBounceScale.value
+                                    scaleY = heartBounceScale.value
+                                }
+                        )
+                    }
+
+                    // Right circle: Download button: 48.dp circle with live progress and checkmark state
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
+                            .vybeSpringClickable(pressedScale = 0.85f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDownloadClick()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = isDownloaded,
+                            transitionSpec = {
+                                (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn())
+                                    .togetherWith(scaleOut() + fadeOut())
+                            },
+                            label = "download_circle_status"
+                        ) { downloaded ->
+                            if (isDownloading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(19.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else if (downloaded) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DownloadDone,
+                                    contentDescription = "Downloaded",
+                                    tint = VybeGreen,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Download",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
-                    )
+                        }
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // ── Seekbar ───────────────────────────────────────────────────────
-            VybeThickSeekBar(
-                fraction = currentFraction,
-                isDragging = isDraggingSlider,
-                onSeek = { frac ->
-                    val targetMs = (frac * totalDurMs).toLong()
-                    pendingSeekMs = targetMs
-                    pendingSeekTime = System.currentTimeMillis()
-                    onSeek(targetMs)
-                },
-                onDragging = { dragging, frac ->
-                    isDraggingSlider = dragging
-                    if (dragging) dragSliderFraction = frac
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
+            // ── Seekbar & Timestamps (Isolated Recomposition Scope) ───────────
+            NowPlayingSeekBarSection(
+                playbackPositionState = playbackPositionState,
+                playbackPositionMs = playbackPositionMs,
+                durationState = durationState,
+                durationMs = durationMs,
+                onSeek = onSeek,
+                modifier = Modifier.fillMaxWidth()
             )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // ── Timestamps ────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = Track.formatDuration(currentDisplayMs),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White
-                )
-                Text(
-                    text = "-${Track.formatDuration(remainingMs)}",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.65f)
-                )
-            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -979,46 +1055,75 @@ fun NowPlayingScreen(
                     }
                 }
 
-                // Download pill button: 46.dp tall pill with checkmark pop-in animation
+                // Split Center Pill: 46.dp tall uniform frosted pill [ Sound | YouTube ]
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.25f)
                         .height(46.dp)
                         .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
-                        .vybeSpringClickable(pressedScale = 0.90f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onDownloadClick()
-                        },
+                        .clip(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    AnimatedContent(
-                        targetState = isDownloaded,
-                        transitionSpec = {
-                            (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn())
-                                .togetherWith(scaleOut() + fadeOut())
-                        },
-                        label = "download_status"
-                    ) { downloaded ->
-                        if (isDownloading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(19.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                        } else if (downloaded) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Left half: Sound icon (Switches smoothly to Audio / Artwork mode)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .vybeSpringClickable(pressedScale = 0.90f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isVideoMode) {
+                                        onVideoModeToggle(false)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
-                                imageVector = Icons.Rounded.DownloadDone,
-                                contentDescription = "Downloaded",
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "Audio Mode",
                                 tint = Color.White,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = "Download",
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
+                        }
+
+                        // Short centered vertical divider: 1.dp width, 22.dp height, Color.White.copy(alpha = 0.22f)
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(Color.White.copy(alpha = 0.22f))
+                        )
+
+                        // Right half: YouTube icon (Switches smoothly to Video mode)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .vybeSpringClickable(pressedScale = 0.90f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (!isVideoMode) {
+                                        onVideoModeToggle(true)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isVideoLoading || isYouTubeResolving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(19.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_youtube),
+                                    contentDescription = "Video Mode",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1103,7 +1208,9 @@ fun NowPlayingScreen(
             streamingQuality = streamingQuality,
             onCollapsePlayer = onCollapseClick,
             onOpenSleepTimer = { showSleepTimerDialog = true },
-            onOpenAddToPlaylist = { showAddToPlaylistSheet = true }
+            onOpenAddToPlaylist = { showAddToPlaylistSheet = true },
+            onNavigateToArtist = onNavigateToArtist,
+            onNavigateToAlbum = onNavigateToAlbum
         )
 
         AddToPlaylistSheet(
@@ -1264,6 +1371,92 @@ fun VybeThickSeekBar(
                 topLeft = Offset(thumbCenterX - pillW / 2f, centerY - pillH / 2f),
                 size = Size(pillW, pillH),
                 cornerRadius = pillCorner
+            )
+        }
+    }
+}
+
+/**
+ * Isolated seekbar + timestamp composable.
+ * Reading playbackPositionState inside this scoped composable ensures 100ms-500ms
+ * progress ticks recompose ONLY the seekbar and time labels, never the parent NowPlayingScreen tree.
+ */
+@Composable
+private fun NowPlayingSeekBarSection(
+    playbackPositionState: StateFlow<Long>?,
+    playbackPositionMs: Long,
+    durationState: StateFlow<Long>?,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currentPosMs = playbackPositionState?.collectAsState()?.value ?: playbackPositionMs
+    val totalDurMs = durationState?.collectAsState()?.value ?: durationMs
+
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var dragSliderFraction by remember { mutableFloatStateOf(0f) }
+    var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
+    var pendingSeekTime by remember { mutableStateOf(0L) }
+
+    LaunchedEffect(currentPosMs) {
+        val pending = pendingSeekMs
+        if (pending != null) {
+            val diff = kotlin.math.abs(currentPosMs - pending)
+            val elapsed = System.currentTimeMillis() - pendingSeekTime
+            if (diff <= 1500L || elapsed > 1500L) {
+                pendingSeekMs = null
+            }
+        }
+    }
+
+    val currentDisplayMs = when {
+        isDraggingSlider -> (dragSliderFraction * totalDurMs).toLong()
+        pendingSeekMs != null -> pendingSeekMs!!
+        else -> currentPosMs
+    }
+    val currentFraction = if (totalDurMs > 0) (currentDisplayMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val remainingMs = (totalDurMs - currentDisplayMs).coerceAtLeast(0L)
+
+    Column(modifier = modifier) {
+        // ── Seekbar ───────────────────────────────────────────────────────
+        VybeThickSeekBar(
+            fraction = currentFraction,
+            isDragging = isDraggingSlider,
+            onSeek = { frac ->
+                val targetMs = (frac * totalDurMs).toLong()
+                pendingSeekMs = targetMs
+                pendingSeekTime = System.currentTimeMillis()
+                onSeek(targetMs)
+            },
+            onDragging = { dragging, frac ->
+                isDraggingSlider = dragging
+                if (dragging) dragSliderFraction = frac
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // ── Timestamps ────────────────────────────────────────────────────
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = Track.formatDuration(currentDisplayMs),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White
+            )
+            Text(
+                text = "-${Track.formatDuration(remainingMs)}",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.65f)
             )
         }
     }

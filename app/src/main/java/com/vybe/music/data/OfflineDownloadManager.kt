@@ -105,7 +105,7 @@ class OfflineDownloadManager(
     val downloadsDir: File
         get() = UserSessionManager.getUserDownloadsDir(context, currentUserId)
 
-    private val initialDownloadedTracks = loadValidDownloadedTracks()
+    private val initialDownloadedTracks = storage.getDownloadedTracks()
 
     private val _downloadedTracks = MutableStateFlow<List<Track>>(initialDownloadedTracks)
     val downloadedTracks: StateFlow<List<Track>> = _downloadedTracks.asStateFlow()
@@ -155,8 +155,10 @@ class OfflineDownloadManager(
     }
 
     init {
-        // Startup reconciliation: verify local & MediaStore file presence, respect File Manager deletion
+        // Startup reconciliation: verify local & MediaStore file presence off Main thread
         scope.launch {
+            val valid = loadValidDownloadedTracks()
+            updateDownloadedState(valid)
             delay(1000L)
             reconcileWithMediaStore()
         }

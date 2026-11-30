@@ -257,6 +257,17 @@ class LocalMusicStorage(
         prefs.edit().putString("custom_playlists", json).apply()
     }
 
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String): Boolean {
+        val playlists = getCustomPlaylists()
+        val target = playlists.find { it.id == playlistId } ?: return false
+        val updatedTracks = target.tracks.filter { it.id != trackId }
+        val updated = playlists.map { pl ->
+            if (pl.id == playlistId) pl.copy(tracks = updatedTracks) else pl
+        }
+        saveCustomPlaylists(updated)
+        return true
+    }
+
     // ── Synced Playlists ──
     fun getActiveSyncedPair(): Pair<String, String>? {
         val a = prefs.getString("active_synced_playlist_a", null)

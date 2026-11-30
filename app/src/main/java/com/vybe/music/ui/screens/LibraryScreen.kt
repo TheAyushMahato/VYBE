@@ -73,7 +73,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import com.vybe.music.utils.TrackUtils
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
@@ -307,6 +309,8 @@ fun LibraryScreen(
     onProfileClick: () -> Unit = {},
     onTrackClick: (Track, List<Track>) -> Unit = { _, _ -> },
     onPlayTracks: (List<Track>, Boolean) -> Unit = { _, _ -> },
+    onRemoveTrackFromPlaylist: (String, String) -> Unit = { _, _ -> },
+    onOpenArtistDetail: (String) -> Unit = {},
     onDetailStateChanged: (Boolean) -> Unit = {},
     userPhotoUrl: String? = null,
     hazeState: HazeState? = null,
@@ -462,6 +466,8 @@ fun LibraryScreen(
                 onTogglePin = {
                     pinnedPlaylistIds = if (isPinned) pinnedPlaylistIds - "liked_songs" else pinnedPlaylistIds + "liked_songs"
                 },
+                onDeleteTrack = { trId -> onRemoveTrackFromPlaylist("liked_songs", trId) },
+                onOpenArtistDetail = onOpenArtistDetail,
                 onSaveOrder = { onUpdateLikedTracks(it) },
                 onDownloadAll = { onDownloadAllTracks(it) },
                 downloadedTrackIds = downloadedTrackIds,
@@ -505,6 +511,7 @@ fun LibraryScreen(
                     pinnedPlaylistIds = if (isPinned) pinnedPlaylistIds - "downloads" else pinnedPlaylistIds + "downloads"
                 },
                 onDeleteTrack = onDeleteDownloadedTrack,
+                onOpenArtistDetail = onOpenArtistDetail,
                 downloadedTrackIds = downloadedTrackIds,
                 downloadingTrackIds = downloadingTrackIds,
                 queuedTrackIds = queuedTrackIds,
@@ -523,7 +530,7 @@ fun LibraryScreen(
                 contentPadding = contentPadding
             )
         } else if (activePlaylistDetail != null) {
-            val pl = activePlaylistDetail!!
+            val pl = customPlaylists.find { it.id == activePlaylistDetail!!.id } ?: activePlaylistDetail!!
             val isPinned = pinnedPlaylistIds.contains(pl.id)
             val customCover = getCover(pl.id)
             PlaylistDetailScreen(
@@ -539,6 +546,8 @@ fun LibraryScreen(
                 onTogglePin = {
                     pinnedPlaylistIds = if (isPinned) pinnedPlaylistIds - pl.id else pinnedPlaylistIds + pl.id
                 },
+                onDeleteTrack = { trId -> onRemoveTrackFromPlaylist(pl.id, trId) },
+                onOpenArtistDetail = onOpenArtistDetail,
                 onSaveOrder = { onUpdatePlaylistTracks(pl.id, it) },
                 onDownloadAll = { onDownloadAllTracks(it) },
                 downloadedTrackIds = downloadedTrackIds,
@@ -618,7 +627,7 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 // ── 1. Top Search & Generator Row ──
-                item {
+                item(key = "lib_top_actions", contentType = "top_actions") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -710,7 +719,7 @@ fun LibraryScreen(
                 }
 
                 // ── 2. Library Subtitle Row ──
-                item {
+                item(key = "lib_subtitle_row", contentType = "subtitle_row") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -761,7 +770,7 @@ fun LibraryScreen(
                 }
 
                 // ── 3. Segmented Container: Row 1 (Local songs on left, Downloads on right) ──
-                item {
+                item(key = "lib_segmented_top", contentType = "segmented_cards") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -878,7 +887,7 @@ fun LibraryScreen(
 
                 // ── 3.5 Active Sync Banner ──
                 if (syncedPlaylistSession != null && syncedPlaylistSession.isActive) {
-                    item {
+                    item(key = "lib_sync_banner", contentType = "sync_banner") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1049,7 +1058,7 @@ fun LibraryScreen(
                 }
 
                 // ── 4. Segmented Container: Liked Songs ──
-                item {
+                item(key = "lib_liked_songs", contentType = "playlist_row") {
                     val isPinned = pinnedPlaylistIds.contains("liked_songs")
                     val customCover = getCover("liked_songs")
                     val firstLikedArt = customCover ?: likedTracks.firstOrNull()?.artworkUrl.orEmpty()
@@ -1296,7 +1305,11 @@ fun LibraryScreen(
                 }
 
                 // ── 5. User-Created Custom Playlists ──
-                itemsIndexed(displayPlaylists, key = { _, playlist -> playlist.id }) { plIndex, playlist ->
+                itemsIndexed(
+                    items = displayPlaylists,
+                    key = { _, playlist -> playlist.id },
+                    contentType = { _, _ -> "playlist_row" }
+                ) { plIndex, playlist ->
                     val customCover = getCover(playlist.id)
                     val plArtwork = customCover ?: playlist.tracks.firstOrNull()?.artworkUrl.orEmpty()
                     val isPinned = pinnedPlaylistIds.contains(playlist.id)
@@ -2566,6 +2579,7 @@ fun PlaylistDetailScreen(
     isLikedSongs: Boolean = false,
     customCoverUrl: String? = null,
     onDeleteTrack: (String) -> Unit = {},
+    onOpenArtistDetail: (String) -> Unit = {},
     onDeletePlaylist: () -> Unit = {},
     onSaveOrder: ((List<Track>) -> Unit)? = null,
     onDownloadAll: ((List<Track>) -> Unit)? = null,
@@ -2682,7 +2696,7 @@ fun PlaylistDetailScreen(
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             // ── Tall Immersive Hero Header (Attachment 1) ─────────────────────
-            item {
+            item(key = "pl_detail_hero", contentType = "hero_header") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3074,7 +3088,7 @@ fun PlaylistDetailScreen(
             }
 
             // ── Inline Search Pill (Animated Visibility) ──────────────────────
-            item {
+            item(key = "pl_detail_search", contentType = "search_bar") {
                 AnimatedVisibility(
                     visible = isSearchOpen,
                     enter = expandVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy)) + fadeIn(),
@@ -3164,7 +3178,11 @@ fun PlaylistDetailScreen(
             }
 
             // ── Grouped Material 3 Expressive Tracklist Cards (Attachment 1) ─
-            itemsIndexed(displayedTracks, key = { _, track -> track.id }) { index, track ->
+            itemsIndexed(
+                items = displayedTracks,
+                key = { _, track -> track.id },
+                contentType = { _, _ -> "track_row" }
+            ) { index, track ->
                 val trackCardShape = getTrackCardShape(index, displayedTracks.size)
                 var showTrackMenu by remember { mutableStateOf(false) }
 
@@ -3345,6 +3363,15 @@ fun PlaylistDetailScreen(
                                             showTrackMenu = false
                                         }
                                     )
+                                    val cleanArtist = TrackUtils.extractPrimaryArtist(track.artist)
+                                    VybeDropdownMenuItem(
+                                        text = "Go to Artist ($cleanArtist)",
+                                        leadingIcon = Icons.Default.Person,
+                                        onClick = {
+                                            showTrackMenu = false
+                                            onOpenArtistDetail(cleanArtist)
+                                        }
+                                    )
                                     VybeDropdownMenuItem(
                                         text = "Share song",
                                         leadingIcon = Icons.Rounded.Share,
@@ -3358,6 +3385,17 @@ fun PlaylistDetailScreen(
                                             showTrackMenu = false
                                         }
                                     )
+                                    if (playlistId != null && !isDownloads && playlistId != "local_songs") {
+                                        VybeDropdownMenuItem(
+                                            text = if (isLikedSongs) "Remove from Liked" else "Remove from playlist",
+                                            leadingIcon = Icons.Default.DeleteOutline,
+                                            isDestructive = true,
+                                            onClick = {
+                                                onDeleteTrack(track.id)
+                                                showTrackMenu = false
+                                            }
+                                        )
+                                    }
                                     if (isDownloads) {
                                         VybeDropdownMenuItem(
                                             text = "Delete download",

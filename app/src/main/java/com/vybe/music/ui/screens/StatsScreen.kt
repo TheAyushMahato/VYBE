@@ -16,6 +16,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -683,7 +685,9 @@ fun StatsScreen(
                         .align(Alignment.BottomCenter)
                         .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
                         .background(Color(0xFF0E0E0E))
-                        .clickable(enabled = false) {}
+                        .pointerInput(Unit) {
+                            detectTapGestures { /* consume taps inside sheet container */ }
+                        }
                         .padding(24.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {

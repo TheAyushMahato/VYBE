@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -56,7 +57,7 @@ data class VideoStreamResult(
  */
 object YouTubeVideoExtractor {
     private const val TAG = "YouTubeVideoExtractor"
-    const val VIDEO_USER_AGENT = "Mozilla/5.0 (Linux; Android 12; Quest 3)"
+    const val VIDEO_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -65,9 +66,9 @@ object YouTubeVideoExtractor {
         .build()
 
     private val gson = Gson()
-    private val videoCache = mutableMapOf<String, VideoStreamResult>()
+    private val videoCache = ConcurrentHashMap<String, VideoStreamResult>()
     // Cache resolved videoId per track so toggling Video mode on the same track is instant
-    private val resolvedVideoIdCache = mutableMapOf<String, String>()
+    private val resolvedVideoIdCache = ConcurrentHashMap<String, String>()
     @Volatile
     private var cachedVisitorData: String? = null
 
@@ -641,20 +642,22 @@ object YouTubeVideoExtractor {
             val deviceMake: String? = null,
             val deviceModel: String? = null,
             val osName: String? = null,
-            val osVersion: String? = null
+            val osVersion: String? = null,
+            val androidSdkVersion: Int? = null
         )
 
         val clients = listOf(
             InnerTubeClient(
                 name = "ANDROID_VR",
                 clientName = "ANDROID_VR",
-                clientVersion = "1.65.10",
+                clientVersion = "1.61.48",
                 clientHeader = "28",
                 userAgent = VIDEO_USER_AGENT,
                 deviceMake = "Oculus",
                 deviceModel = "Quest 3",
                 osName = "Android",
-                osVersion = "12"
+                osVersion = "12L",
+                androidSdkVersion = 32
             ),
             InnerTubeClient(
                 name = "IOS",
@@ -688,6 +691,7 @@ object YouTubeVideoExtractor {
                         clientConfig.deviceModel?.let { addProperty("deviceModel", it) }
                         clientConfig.osName?.let { addProperty("osName", it) }
                         clientConfig.osVersion?.let { addProperty("osVersion", it) }
+                        clientConfig.androidSdkVersion?.let { addProperty("androidSdkVersion", it) }
                     }
                     add("client", clientObj)
                 }

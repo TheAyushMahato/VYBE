@@ -412,6 +412,113 @@ object ArtistRepository {
         top5.ifEmpty { getInitialSpotlightArtists() }
     }
 
+    /**
+     * Determines whether a candidate artist name genuinely matches the search query.
+     * Prevents false positives so searching pure song titles (e.g. "Tum Hi Ho", "Starboy")
+     * never triggers an unrelated artist spotlight hero card.
+     */
+    fun isGenuineArtistMatch(query: String, artistName: String): Boolean {
+        val qClean = query.trim().lowercase()
+        val aClean = artistName.trim().lowercase()
+        if (qClean.length < 2 || aClean.length < 2) return false
+
+        // Normalize: strip punctuation, collapse whitespace
+        val normQ = qClean.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        val normA = aClean.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
+
+        if (normQ.isEmpty() || normA.isEmpty()) return false
+
+        // 1. Exact normalized match (e.g. "the weeknd", "anuv jain", "karan aujla")
+        if (normQ == normA) return true
+
+        // 2. Starts with (e.g. "arijit" -> "arijit singh", "coldp" -> "coldplay", "diljit" -> "diljit dosanjh")
+        if (normA.startsWith(normQ) && normQ.length >= 3) return true
+        if (normQ.startsWith(normA) && normA.length >= 3) return true
+
+        // 3. Token-based matching (ignoring common stopwords)
+        val stopWords = setOf("the", "a", "an", "and", "of", "in", "to", "feat", "ft", "prod", "dj", "mc", "official")
+        val qTokens = normQ.split(" ").filter { it.isNotBlank() && !stopWords.contains(it) }
+        val aTokens = normA.split(" ").filter { it.isNotBlank() && !stopWords.contains(it) }
+
+        if (qTokens.isNotEmpty() && aTokens.isNotEmpty()) {
+            // E.g. query is "weeknd", artist is "the weeknd"
+            val allQInA = qTokens.all { qt ->
+                aTokens.any { at -> at == qt || (qt.length >= 3 && at.startsWith(qt)) }
+            }
+            if (allQInA) return true
+
+            // E.g. query is "the weeknd live", artist is "the weeknd"
+            val allAInQ = aTokens.all { at ->
+                qTokens.any { qt -> qt == at || (at.length >= 3 && qt.startsWith(at)) }
+            }
+            if (allAInQ && aTokens.size >= 2) return true
+        }
+
+        return false
+    }
+
+    /**
+     * Resolves a verified ArtistSummary for the search hero spotlight card.
+     * Prioritizes the local verified catalog (instant, high-resolution 500x500 CDN portraits),
+     * followed by Deezer / YTM artists, and enriches topTrackTitle from searchResults.
+     */
+    suspend fun findMatchedArtist(
+        query: String,
+        searchResults: List<Track> = emptyList()
+    ): ArtistSummary? = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return@withContext null
+
+        // 1. Check verified catalog first (instantaneous match with verified 500x500 portraits)
+        for (artist in verifiedCatalog) {
+            if (isGenuineArtistMatch(cleanQuery, artist.name)) {
+                val matchingTrack = searchResults.firstOrNull { it.artist.contains(artist.name, ignoreCase = true) }
+                return@withContext artist.copy(
+                    topTrackTitle = artist.topTrackTitle.ifBlank { matchingTrack?.title ?: "Popular Hits" },
+                    topTrackArtworkUrl = artist.topTrackArtworkUrl ?: matchingTrack?.artworkUrl
+                )
+            }
+        }
+
+        // 2. Query searchArtists (parallel Deezer HD + YTM artists)
+        val candidates = try {
+            searchArtists(cleanQuery)
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val match = candidates.firstOrNull { isGenuineArtistMatch(cleanQuery, it.name) }
+        if (match != null) {
+            val matchingTrack = searchResults.firstOrNull { it.artist.contains(match.name, ignoreCase = true) }
+            val pic = if (isValidArtistImageUrl(match.imageUrl)) match.imageUrl else ""
+            return@withContext ArtistSummary(
+                name = match.name,
+                imageUrl = pic,
+                genre = "Artist",
+                topTrackTitle = matchingTrack?.title ?: "Popular Hits",
+                topTrackArtworkUrl = matchingTrack?.artworkUrl
+            )
+        }
+
+        // 3. Fallback: check if the top search track's artist genuinely matches the query
+        if (searchResults.isNotEmpty()) {
+            val firstTrack = searchResults.first()
+            if (isGenuineArtistMatch(cleanQuery, firstTrack.artist)) {
+                val portrait = candidates.firstOrNull { it.name.equals(firstTrack.artist, ignoreCase = true) }?.imageUrl
+                    ?.takeIf { isValidArtistImageUrl(it) } ?: ""
+                return@withContext ArtistSummary(
+                    name = firstTrack.artist,
+                    imageUrl = portrait,
+                    genre = "Artist",
+                    topTrackTitle = firstTrack.title,
+                    topTrackArtworkUrl = firstTrack.artworkUrl
+                )
+            }
+        }
+
+        null
+    }
+
     suspend fun searchArtists(query: String): List<CuratedArtist> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return@withContext emptyList()
@@ -518,7 +625,8 @@ object ArtistRepository {
                 if (!item.isJsonObject) continue
                 val obj = item.asJsonObject
                 val name = obj.get("name")?.asString?.trim() ?: continue
-                val rawPic = obj.get("picture_big")?.asString
+                val rawPic = obj.get("picture_xl")?.asString
+                    ?: obj.get("picture_big")?.asString
                     ?: obj.get("picture_medium")?.asString
                     ?: obj.get("picture")?.asString
                     ?: ""
