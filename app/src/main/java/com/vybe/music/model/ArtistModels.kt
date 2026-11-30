@@ -3,6 +3,14 @@ package com.vybe.music.model
 import androidx.compose.runtime.Immutable
 
 @Immutable
+data class FollowedArtist(
+    val id: String,
+    val name: String,
+    val imageUrl: String = "",
+    val followedAtMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
 data class ArtistAlbum(
     val id: String,
     val title: String,

@@ -144,6 +144,9 @@ fun MainScreen(
     val isScanningLocalAudio by viewModel.isScanningLocalAudio.collectAsState()
     val playbackStats by viewModel.playbackStats.collectAsState()
     val customPlaylists by viewModel.customPlaylists.collectAsState()
+    val followedArtists by viewModel.followedArtists.collectAsState()
+    val followedArtistsTracks by viewModel.followedArtistsTracks.collectAsState()
+    val homeSmartRecommendation by viewModel.homeSmartRecommendation.collectAsState()
     val likedTracks by viewModel.likedTracks.collectAsState()
     val selectedGenres by viewModel.selectedGenres.collectAsState()
     val displayName by viewModel.displayName.collectAsState()
@@ -374,13 +377,24 @@ fun MainScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (selectedArtistDetail != null) {
+                    val activeArtistName = selectedArtistDetail ?: ""
+                    val isCurrentArtistFollowed = followedArtists.any {
+                        it.name.trim().equals(activeArtistName.trim(), ignoreCase = true)
+                    }
                     ArtistDetailScreen(
-                        artistName = selectedArtistDetail ?: "",
+                        artistName = activeArtistName,
                         artistDetail = currentArtistDetail,
                         isLoading = isArtistDetailLoading,
                         currentTrack = currentTrack,
                         isPlaying = isPlaying,
                         isShuffleEnabled = isShuffleEnabled,
+                        isFollowed = isCurrentArtistFollowed,
+                        onFollowToggle = {
+                            viewModel.toggleFollowArtist(
+                                name = activeArtistName,
+                                imageUrl = currentArtistDetail?.imageUrl.orEmpty()
+                            )
+                        },
                         onBackClick = { selectedArtistDetail = null },
                         onPlayAllClick = { tracks, shuffle ->
                             if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
@@ -427,6 +441,11 @@ fun MainScreen(
                                 onRefreshHome = { viewModel.refreshHomeFeed() },
                                 heroRefreshKey = heroRefreshKey,
                                 onTrackClick = { track, list -> viewModel.playTrack(track, list) },
+                                onTrackOptionClick = { trackForOptions = it },
+                                followedArtists = followedArtists,
+                                followedArtistsTracks = followedArtistsTracks,
+                                homeSmartRecommendation = homeSmartRecommendation,
+                                onVibeGenreSelect = { genre -> viewModel.selectHomeVibeGenre(genre) },
                                 onPlayTracks = { tracks, shuffle ->
                                     if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
                                 },
@@ -491,6 +510,7 @@ fun MainScreen(
                                     if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
                                 },
                                 onRemoveTrackFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
+                                onRestoreTrackToPlaylist = { plId, tr, idx -> viewModel.restoreTrackToPlaylist(plId, tr, idx) },
                                 onOpenArtistDetail = { name -> openArtistDetail(name, false) },
                                 isShuffleEnabled = isShuffleEnabled,
                                 onDetailStateChanged = { isLibraryDetailOpen = it },

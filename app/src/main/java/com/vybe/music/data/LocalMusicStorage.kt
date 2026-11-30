@@ -268,6 +268,50 @@ class LocalMusicStorage(
         return true
     }
 
+    // ── Followed Artists ──
+    fun getFollowedArtists(): List<com.vybe.music.model.FollowedArtist> {
+        val json = prefs.getString("followed_artists", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<com.vybe.music.model.FollowedArtist>>() {}.type
+            gson.fromJson(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveFollowedArtists(artists: List<com.vybe.music.model.FollowedArtist>) {
+        prefs.edit().putString("followed_artists", gson.toJson(artists)).apply()
+    }
+
+    // ── Per-Track Genre Cache & Smart Taste Profile ──
+    fun getGenreCacheMap(): Map<String, String> {
+        val json = prefs.getString("track_genre_cache_v1", null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(json, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveGenreCacheMap(cache: Map<String, String>) {
+        // Cap at 500 entries to keep SharedPreferences lightweight
+        val trimmed = if (cache.size > 500) cache.entries.toList().takeLast(500).associate { it.key to it.value } else cache
+        prefs.edit().putString("track_genre_cache_v1", gson.toJson(trimmed)).apply()
+    }
+
+    fun getSmartTasteProfileJson(): String? = prefs.getString("smart_taste_profile_v1", null)
+
+    fun saveSmartTasteProfileJson(json: String) {
+        prefs.edit().putString("smart_taste_profile_v1", json).apply()
+    }
+
+    fun getCachedHomeSmartRecsJson(): String? = prefs.getString("home_smart_recs_v1", null)
+
+    fun saveCachedHomeSmartRecsJson(json: String) {
+        prefs.edit().putString("home_smart_recs_v1", json).apply()
+    }
+
     // ── Synced Playlists ──
     fun getActiveSyncedPair(): Pair<String, String>? {
         val a = prefs.getString("active_synced_playlist_a", null)

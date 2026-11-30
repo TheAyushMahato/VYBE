@@ -14,6 +14,7 @@ import com.vybe.music.utils.TrackUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -294,170 +295,237 @@ class MusicRepositoryImpl(
         return matchedTokens >= required
     }
 
-    // ── Search: Native YouTube Music InnerTube (+ YouTube Fallback) ──────
+    // ── Search: Multi-Source Hybrid Search (Official Catalogs + YTM + General YouTube) ──────
     override suspend fun searchTracks(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext Result.success(emptyList())
         val cleanQuery = query.trim()
-        Log.d(TAG, "Searching YouTube Music InnerTube for: '$cleanQuery'")
+        Log.d(TAG, "Multi-Source Hybrid Search for: '$cleanQuery'")
 
         try {
-            val candidateList = mutableListOf<Track>()
-            val trackRawTitles = mutableMapOf<String, String>()
-            val trackViewCounts = mutableMapOf<String, Long>()
+            coroutineScope {
+                val candidateList = mutableListOf<Track>()
+                val trackRawTitles = mutableMapOf<String, String>()
+                val trackViewCounts = mutableMapOf<String, Long>()
 
-            val queryWordsCount = cleanQuery.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+                val queryLower = cleanQuery.lowercase()
+                val allowLongDuration = queryLower.contains("full album") ||
+                    queryLower.contains("jukebox") ||
+                    queryLower.contains("mashup") ||
+                    queryLower.contains("hour")
 
-            // 1. Fetch YTM Songs and YouTube Web Videos (and YTM Videos for 2+ words) in parallel
-            val ytmSongsDeferred = async { searchYtmSongs(cleanQuery) }
-            val ytWebDeferred = async { searchYouTubeWebVideos(cleanQuery) }
-            val ytmVideosDeferred = if (queryWordsCount >= 2) async { searchYtmVideos(cleanQuery) } else null
-
-            val ytmTracks = ytmSongsDeferred.await()
-            val ytWebResults = ytWebDeferred.await()
-            val ytmVideoTracks = ytmVideosDeferred?.await() ?: emptyList()
-
-            for (t in ytmTracks) {
-                if (candidateList.none { it.id == t.id }) {
-                    candidateList.add(t)
+                // 1. Launch all sources in parallel with graceful per-source timeouts
+                val saavnDeferred = async {
+                    withTimeoutOrNull(3500L) { searchSaavnCatalog(cleanQuery) } ?: emptyList()
                 }
-            }
-
-            for (yt in ytWebResults) {
-                if (candidateList.none { it.id == yt.track.id }) {
-                    candidateList.add(yt.track)
-                    trackRawTitles[yt.track.id] = yt.rawTitle
-                    trackViewCounts[yt.track.id] = yt.viewCount
+                val ytmSongsDeferred = async {
+                    withTimeoutOrNull(4500L) { searchYtmSongs(cleanQuery) } ?: emptyList()
                 }
-            }
-
-            for (t in ytmVideoTracks) {
-                if (candidateList.none { it.id == t.id }) {
-                    candidateList.add(t)
+                val ytWebDeferred = async {
+                    withTimeoutOrNull(4500L) { searchYouTubeWebVideos(cleanQuery, allowLongDuration) } ?: emptyList()
                 }
-            }
-
-            if (candidateList.isEmpty()) {
-                Log.d(TAG, "Zero search results found for: '$cleanQuery'")
-                return@withContext Result.success(emptyList())
-            }
-
-            // 2. Strict Studio Original Ranking & Unreleased Track Promotion
-            val queryLower = cleanQuery.lowercase()
-            val queryTokens = queryLower
-                .split(Regex("""[^\p{L}\p{Nd}]+"""))
-                .filter { it.length > 1 && it !in SEARCH_STOPWORDS }
-
-            val hasAllowedIntent = ALLOWED_SEARCH_INTENTS.any { queryLower.contains(it) }
-            val hasOfficialStrongMatch = ytmTracks.any { isStrongQueryMatch(it, cleanQuery) }
-
-            val ranked = candidateList.sortedByDescending { track ->
-                val titleLower = track.title.lowercase()
-                val artistLower = track.artist.lowercase()
-                val albumLower = track.album.lowercase()
-                val rawTitleLower = (trackRawTitles[track.id] ?: track.title).lowercase()
-                val combinedLower = "$titleLower $artistLower $rawTitleLower $albumLower"
-
-                var score = 100
-
-                // Exact title match boost
-                if (titleLower == queryLower || rawTitleLower == queryLower) {
-                    score += 80
-                } else if (titleLower.startsWith(queryLower) || rawTitleLower.startsWith(queryLower)) {
-                    score += 50
-                } else if (titleLower.contains(queryLower) || rawTitleLower.contains(queryLower)) {
-                    score += 30
+                val ytmVideosDeferred = async {
+                    withTimeoutOrNull(4500L) { searchYtmVideos(cleanQuery) } ?: emptyList()
                 }
 
-                // Token matching across title, artist, and raw video title
-                var tokenMatches = 0
-                for (t in queryTokens) {
-                    if (titleLower.contains(t) || rawTitleLower.contains(t)) {
-                        score += 25
-                        tokenMatches++
-                    } else if (artistLower.contains(t)) {
-                        score += 20
-                        tokenMatches++
-                    } else if (combinedLower.contains(t)) {
-                        score += 10
-                        tokenMatches++
+                val saavnTracks = saavnDeferred.await()
+                val ytmTracks = ytmSongsDeferred.await()
+                val ytWebResults = ytWebDeferred.await()
+                val ytmVideoTracks = ytmVideosDeferred.await()
+
+                for (t in saavnTracks + ytmTracks) {
+                    if (candidateList.none { it.id == t.id }) {
+                        candidateList.add(t)
                     }
                 }
 
-                val matchedAllTokens = queryTokens.isNotEmpty() && tokenMatches >= queryTokens.size
-                val isOfficialStudio = !track.album.startsWith("YouTube") && !track.album.contains("Uploaded by")
+                for (yt in ytWebResults) {
+                    if (candidateList.none { it.id == yt.track.id }) {
+                        candidateList.add(yt.track)
+                        trackRawTitles[yt.track.id] = yt.rawTitle
+                        trackViewCounts[yt.track.id] = yt.viewCount
+                    }
+                }
 
-                if (hasOfficialStrongMatch) {
-                    // Official studio release exists: Keep studio tracks ranked at #1
-                    if (isOfficialStudio) {
-                        score += 120
+                for (t in ytmVideoTracks) {
+                    if (candidateList.none { it.id == t.id }) {
+                        candidateList.add(t)
+                    }
+                }
+
+                if (candidateList.isEmpty()) {
+                    Log.d(TAG, "Zero search results found for: '$cleanQuery'")
+                    return@coroutineScope Result.success(emptyList())
+                }
+
+                // 2. Smart Relevance Ranking & Typo-Tolerant Matching
+                val queryTokens = queryLower
+                    .split(Regex("""[^\p{L}\p{Nd}]+"""))
+                    .filter { it.length > 1 && it !in SEARCH_STOPWORDS }
+
+                val hasAllowedIntent = ALLOWED_SEARCH_INTENTS.any { queryLower.contains(it) }
+                val officialTracks = saavnTracks + ytmTracks
+                val hasOfficialStrongMatch = officialTracks.any { isStrongQueryMatch(it, cleanQuery) }
+
+                val ranked = candidateList.sortedByDescending { track ->
+                    val titleLower = track.title.lowercase()
+                    val artistLower = track.artist.lowercase()
+                    val albumLower = track.album.lowercase()
+                    val rawTitleLower = (trackRawTitles[track.id] ?: track.title).lowercase()
+                    val combinedLower = "$titleLower $artistLower $rawTitleLower $albumLower"
+
+                    var score = 100
+
+                    // Exact title match boost
+                    if (titleLower == queryLower || rawTitleLower == queryLower) {
+                        score += 80
+                    } else if (titleLower.startsWith(queryLower) || rawTitleLower.startsWith(queryLower)) {
+                        score += 50
+                    } else if (titleLower.contains(queryLower) || rawTitleLower.contains(queryLower)) {
+                        score += 30
+                    }
+
+                    // Typo-tolerant token matching across title, artist, and raw video title
+                    var tokenMatches = 0
+                    for (t in queryTokens) {
+                        when {
+                            fuzzyTokenMatch(t, "$titleLower $rawTitleLower") -> {
+                                score += 25
+                                tokenMatches++
+                            }
+                            fuzzyTokenMatch(t, artistLower) -> {
+                                score += 20
+                                tokenMatches++
+                            }
+                            fuzzyTokenMatch(t, combinedLower) -> {
+                                score += 10
+                                tokenMatches++
+                            }
+                        }
+                    }
+
+                    val matchedAllTokens = queryTokens.isNotEmpty() && tokenMatches >= queryTokens.size
+                    val isOfficialStudio = !track.album.startsWith("YouTube") && !track.album.contains("Uploaded by")
+
+                    if (hasOfficialStrongMatch) {
+                        if (isOfficialStudio) {
+                            score += 120
+                        } else {
+                            val hasSpamTag = FAN_TRANSLATION_SPAM.any {
+                                titleLower.contains(it) || rawTitleLower.contains(it)
+                            }
+                            if (hasSpamTag) {
+                                score -= 300
+                            }
+                            val v = trackViewCounts[track.id] ?: 0L
+                            if (v < 50_000L) {
+                                score -= 200
+                            }
+                        }
                     } else {
-                        // Heavily penalize fan-upload / lyrics / translation videos and low-view uploads
-                        val hasSpamTag = FAN_TRANSLATION_SPAM.any {
-                            titleLower.contains(it) || rawTitleLower.contains(it)
+                        // Unreleased / TV OST / rare YouTube-only track: promote matching YouTube tracks into top results!
+                        if (matchedAllTokens) {
+                            score += 180
                         }
-                        if (hasSpamTag) {
-                            score -= 300
-                        }
-                        val v = trackViewCounts[track.id] ?: 0L
-                        if (v < 50_000L) {
-                            score -= 200
+                        if (isOfficialStudio && !matchedAllTokens) {
+                            score -= 50
                         }
                     }
-                } else {
-                    // NO official YTM song matches all query tokens (unreleased/rare track e.g. "American Wedding"):
-                    // Promote top matching YouTube Video straight into TOP SONG (#1)!
-                    if (matchedAllTokens) {
-                        score += 180
+
+                    val views = trackViewCounts[track.id] ?: 0L
+                    if (views > 10_000_000L) {
+                        score += 40
+                    } else if (views > 1_000_000L) {
+                        score += 25
+                    } else if (views > 100_000L) {
+                        score += 10
                     }
-                    if (isOfficialStudio && !matchedAllTokens) {
-                        score -= 50
+
+                    if (artistLower.endsWith("- topic") || artistLower.contains("topic")) {
+                        score += 25
                     }
-                }
+                    if (albumLower.isNotBlank() && !albumLower.contains("live") && !albumLower.contains("session")) {
+                        score += 15
+                    }
 
-                // High view count boost for video candidates (indicates primary viral/authoritative upload)
-                val views = trackViewCounts[track.id] ?: 0L
-                if (views > 10_000_000L) {
-                    score += 40
-                } else if (views > 1_000_000L) {
-                    score += 25
-                } else if (views > 100_000L) {
-                    score += 10
-                }
-
-                // Studio original boost: official artist / topic / clean album
-                if (artistLower.endsWith("- topic") || artistLower.contains("topic")) {
-                    score += 25
-                }
-                if (albumLower.isNotBlank() && !albumLower.contains("live") && !albumLower.contains("session")) {
-                    score += 15
-                }
-
-                // Heavily penalize non-studio terms (live, cover, karaoke) unless user searched for it
-                if (!hasAllowedIntent) {
-                    for (pen in PENALIZED_SEARCH_TERMS) {
-                        if (titleLower.contains(pen) || albumLower.contains(pen) || rawTitleLower.contains(pen)) {
-                            score -= 80
+                    if (!hasAllowedIntent) {
+                        for (pen in PENALIZED_SEARCH_TERMS) {
+                            if (titleLower.contains(pen) || albumLower.contains(pen) || rawTitleLower.contains(pen)) {
+                                score -= 80
+                            }
                         }
+                    }
+
+                    score
+                }
+
+                val deduped = TrackUtils.deduplicateTracks(ranked)
+                for (track in deduped) {
+                    if (track.id.length == 11) {
+                        YouTubeAudioExtractor.cacheTrackVideoId(track.id, track.id)
                     }
                 }
 
-                score
+                Log.d(TAG, "Multi-Source Search returning ${deduped.size} tracks for '$cleanQuery' (Top: '${deduped.firstOrNull()?.title}' by '${deduped.firstOrNull()?.artist}', officialMatch=$hasOfficialStrongMatch)")
+                Result.success(deduped)
             }
-
-            val deduped = TrackUtils.deduplicateTracks(ranked)
-            // Pre-cache videoIds so YouTubeAudioExtractor immediately knows the stream source
-            for (track in deduped) {
-                if (track.id.length == 11) {
-                    YouTubeAudioExtractor.cacheTrackVideoId(track.id, track.id)
-                }
-            }
-
-            Log.d(TAG, "Returning ${deduped.size} ranked tracks for query '$cleanQuery' (Top: '${deduped.firstOrNull()?.title}' by '${deduped.firstOrNull()?.artist}', isStrongOfficial=$hasOfficialStrongMatch)")
-            Result.success(deduped)
         } catch (e: Exception) {
             Log.e(TAG, "Error searching tracks for query '$cleanQuery': ${e.message}", e)
             Result.failure(e)
         }
+    }
+
+    private suspend fun searchSaavnCatalog(query: String): List<Track> {
+        return try {
+            val response = MusicApiService.instance.searchDirectSaavn(query = query, limit = 8)
+            response.results.orEmpty().mapNotNull { item ->
+                val title = item.song?.trim().orEmpty()
+                val artist = item.primaryArtists?.trim().orEmpty()
+                if (title.isBlank() || artist.isBlank()) return@mapNotNull null
+                val art = upgradeArtwork(item.image)
+                val durMs = (item.duration?.toLongOrNull() ?: 0L) * 1000L
+                val id = item.id?.takeIf { it.isNotBlank() } ?: "saavn_${title.hashCode()}_${artist.hashCode()}"
+                Track(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    album = item.album?.trim().orEmpty(),
+                    durationMs = durMs,
+                    artworkUrl = art
+                )
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Saavn catalog search skipped: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun fuzzyTokenMatch(token: String, haystack: String): Boolean {
+        if (haystack.contains(token)) return true
+        if (token.length < 4) return false
+        val words = haystack.split(Regex("""[^\p{L}\p{Nd}]+"""))
+        for (w in words) {
+            if (w.length < 4) continue
+            if (kotlin.math.abs(w.length - token.length) > 2) continue
+            if (levenshteinDistance(token, w) <= 2) return true
+        }
+        return false
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        val dp = IntArray(n + 1) { it }
+        for (i in 1..m) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..n) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = temp
+            }
+        }
+        return dp[n]
     }
 
     private fun searchYtm(query: String, params: String): List<Track> {
@@ -617,14 +685,14 @@ class MusicRepositoryImpl(
     private fun searchYtmVideos(query: String): List<Track> =
         searchYtm(query, "EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D")
 
-    private fun searchYouTubeWebVideos(query: String): List<YouTubeWebVideoResult> {
+    private fun searchYouTubeWebVideos(query: String, allowLongDuration: Boolean = false): List<YouTubeWebVideoResult> {
         return try {
             val searchApiUrl = "https://www.youtube.com/youtubei/v1/search"
             val payload = JsonObject().apply {
                 val contextObj = JsonObject().apply {
                     val clientObj = JsonObject().apply {
                         addProperty("clientName", "WEB")
-                        addProperty("clientVersion", "2.20231201.00.00")
+                        addProperty("clientVersion", "2.20241126.01.00")
                         addProperty("hl", "en")
                         addProperty("gl", "US")
                     }
@@ -663,7 +731,10 @@ class MusicRepositoryImpl(
 
                 val rawTitleLower = rawTitle.lowercase()
                 // Filter out non-song videos: reactions, interviews, tutorials, reviews, etc.
-                if (REJECTED_VIDEO_KEYWORDS.any { rawTitleLower.contains(it) }) {
+                if (REJECTED_VIDEO_KEYWORDS.any { kw ->
+                        if (kw == "full album" && allowLongDuration) false else rawTitleLower.contains(kw)
+                    }
+                ) {
                     continue
                 }
 
@@ -676,8 +747,9 @@ class MusicRepositoryImpl(
                 } catch (_: Exception) { "" }
 
                 val durationMs = parseDurationSeconds(durationText)
-                // Filter out Shorts (< 45s) and full-length podcasts / hour-long sets (> 12 mins)
-                if (durationMs > 0 && (durationMs < 45_000L || durationMs > 720_000L)) {
+                // Filter out live streams (durationMs == 0), Shorts (< 45s), and > 15 min podcasts/compilations unless allowed
+                val maxDurMs = if (allowLongDuration) 3_600_000L else 900_000L
+                if (durationMs == 0L || durationMs < 45_000L || durationMs > maxDurMs) {
                     continue
                 }
 

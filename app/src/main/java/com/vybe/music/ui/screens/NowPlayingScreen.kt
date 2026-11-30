@@ -1097,15 +1097,21 @@ fun NowPlayingScreen(
                                 .background(Color.White.copy(alpha = 0.22f))
                         )
 
-                        // Right half: YouTube icon (Switches smoothly to Video mode)
+                        // Right half: YouTube icon (Coming soon)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .vybeSpringClickable(pressedScale = 0.90f) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (!isVideoMode) {
-                                        onVideoModeToggle(true)
+                                    if (viewModel != null) {
+                                        viewModel.showBanner("Feature will be available soon")
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Feature will be available soon",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 },
                             contentAlignment = Alignment.Center

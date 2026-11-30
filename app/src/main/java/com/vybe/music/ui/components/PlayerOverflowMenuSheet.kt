@@ -135,20 +135,11 @@ fun PlayerOverflowMenuSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val trackGenre = remember(track.id, track.artist) {
-        val lower = "${track.title} ${track.artist} ${track.album}".lowercase()
-        when {
-            lower.contains("rock") || lower.contains("metal") -> "Rock"
-            lower.contains("pop") -> "Pop"
-            lower.contains("rap") || lower.contains("hip hop") -> "Hip-Hop"
-            lower.contains("jazz") || lower.contains("blues") -> "Jazz"
-            lower.contains("classical") || lower.contains("piano") -> "Classical"
-            lower.contains("dance") || lower.contains("edm") || lower.contains("remix") -> "Electronic"
-            lower.contains("indie") || lower.contains("acoustic") -> "Indie / Acoustic"
-            lower.contains("lofi") || lower.contains("chill") -> "Lo-Fi / Chill"
-            else -> "Pop / Indie"
-        }
+    val trackGenresMap by viewModel.trackGenresMap.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(track.id) {
+        viewModel.resolveGenreForTrack(track)
     }
+    val trackGenre = trackGenresMap[track.id] ?: "Resolving..."
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -272,10 +263,14 @@ fun PlayerOverflowMenuSheet(
                         label = "Genre: $trackGenre",
                         trailingChevron = true,
                         onClick = {
+                            val targetGenre = if (trackGenre == "Resolving..." || trackGenre == "Music") {
+                                "Top Hits"
+                            } else {
+                                trackGenre
+                            }
                             onDismiss()
                             onCollapsePlayer()
-                            viewModel.navigateToSearch()
-                            viewModel.onSearchQueryChanged(trackGenre)
+                            viewModel.startGenreMix(targetGenre)
                         }
                     )
 

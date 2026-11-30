@@ -19,6 +19,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.vybe.music.model.ArtistSeed
 import com.vybe.music.model.CustomPlaylist
+import com.vybe.music.model.FollowedArtist
 import com.vybe.music.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +33,7 @@ data class CloudBackupData(
     val likedTracks: List<Track> = emptyList(),
     val favoriteTrackIds: Set<String> = emptySet(),
     val customPlaylists: List<CustomPlaylist> = emptyList(),
+    val followedArtists: List<FollowedArtist> = emptyList(),
     val playbackStats: PlaybackStats = PlaybackStats(),
     val lastSyncedAt: Long = 0L
 )
@@ -186,6 +188,7 @@ class FirebaseSyncManager(
 
             val cloudLikedJson = snapshot.getString("likedTracksJson")
             val cloudPlaylistsJson = snapshot.getString("customPlaylistsJson")
+            val cloudFollowedJson = snapshot.getString("followedArtistsJson")
             val cloudStatsJson = snapshot.getString("playbackStatsJson")
             val cloudDisplayName = snapshot.getString("displayName") ?: user.displayName ?: localDisplayName
             val cloudEmail = snapshot.getString("email") ?: user.email ?: ""
@@ -211,6 +214,21 @@ class FirebaseSyncManager(
                     gson.fromJson(cloudStatsJson, PlaybackStats::class.java) ?: PlaybackStats()
                 } else PlaybackStats()
             } catch (_: Exception) { PlaybackStats() }
+
+            val cloudFollowedArtists: List<FollowedArtist> = try {
+                if (!cloudFollowedJson.isNullOrBlank()) {
+                    val type = object : TypeToken<List<FollowedArtist>>() {}.type
+                    gson.fromJson(cloudFollowedJson, type) ?: emptyList()
+                } else emptyList()
+            } catch (_: Exception) { emptyList() }
+
+            val localFollowed = localStorage.getFollowedArtists()
+            val mergedFollowed = (localFollowed + cloudFollowedArtists)
+                .distinctBy { it.name.trim().lowercase() }
+                .sortedByDescending { it.followedAtMs }
+            if (mergedFollowed.isNotEmpty()) {
+                localStorage.saveFollowedArtists(mergedFollowed)
+            }
 
             // ── Auto-Skip Onboarding for Existing/Returning Users ──
             val cloudHasOnboarding = snapshot.getBoolean("onboardingCompleted")
@@ -348,6 +366,7 @@ class FirebaseSyncManager(
                 likedTracks = mergedLiked,
                 favoriteTrackIds = mergedFavIds,
                 customPlaylists = mergedPlaylists,
+                followedArtists = mergedFollowed,
                 playbackStats = mergedStats,
                 lastSyncedAt = System.currentTimeMillis()
             )
@@ -401,6 +420,7 @@ class FirebaseSyncManager(
                 "totalScrobbles" to playbackStats.totalScrobbles,
                 "likedTracksJson" to gson.toJson(likedTracks),
                 "customPlaylistsJson" to gson.toJson(customPlaylists),
+                "followedArtistsJson" to gson.toJson(localStorage.getFollowedArtists()),
                 "playbackStatsJson" to gson.toJson(playbackStats),
                 "onboardingCompleted" to hasOnboarding,
                 "hasCompletedOnboarding" to hasOnboarding,

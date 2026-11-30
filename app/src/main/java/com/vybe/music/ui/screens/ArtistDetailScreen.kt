@@ -1,9 +1,13 @@
 package com.vybe.music.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -82,6 +87,8 @@ fun ArtistDetailScreen(
     currentTrack: Track?,
     isPlaying: Boolean,
     isShuffleEnabled: Boolean = false,
+    isFollowed: Boolean = false,
+    onFollowToggle: () -> Unit = {},
     onBackClick: () -> Unit,
     onPlayAllClick: (List<Track>, Boolean) -> Unit,
     onTrackClick: (Track, List<Track>) -> Unit,
@@ -301,6 +308,57 @@ fun ArtistDetailScreen(
                                         tint = Color.White,
                                         modifier = Modifier.size(20.dp)
                                     )
+                                }
+
+                                // Follow / Following Pill Button (borderless)
+                                val followBg by animateColorAsState(
+                                    targetValue = if (isFollowed) Color(0xFF1E1E22) else Color.White,
+                                    animationSpec = tween(durationMillis = 220),
+                                    label = "follow_pill_bg"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .height(46.dp)
+                                        .clip(CircleShape)
+                                        .background(followBg)
+                                        .bouncyClickable(pressedScale = 0.92f) { onFollowToggle() }
+                                        .padding(horizontal = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AnimatedContent(
+                                        targetState = isFollowed,
+                                        transitionSpec = {
+                                            fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                                        },
+                                        label = "follow_pill_content"
+                                    ) { followed ->
+                                        if (followed) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Following",
+                                                    color = Color.White,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "Follow",
+                                                color = Color.Black,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
 

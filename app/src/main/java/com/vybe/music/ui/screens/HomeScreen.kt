@@ -46,7 +46,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import com.vybe.music.ui.components.VybeTrackArtwork
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -251,6 +253,11 @@ fun HomeScreen(
     onRefreshHome: () -> Unit = {},
     heroRefreshKey: Int = 0,
     onTrackClick: (Track, List<Track>) -> Unit = { _, _ -> },
+    onTrackOptionClick: (Track) -> Unit = {},
+    followedArtists: List<com.vybe.music.model.FollowedArtist> = emptyList(),
+    followedArtistsTracks: List<Track> = emptyList(),
+    homeSmartRecommendation: com.vybe.music.data.HomeSmartRecommendation = com.vybe.music.data.HomeSmartRecommendation(),
+    onVibeGenreSelect: (String) -> Unit = {},
     onPlayTracks: (List<Track>, Boolean) -> Unit = { _, _ -> },
     onOpenArtistDetail: (String, Boolean) -> Unit = { _, _ -> },
     onAlbumClick: (browseId: String?, albumTitle: String, artistName: String, artworkUrl: String, year: String) -> Unit = { _, _, _, _, _ -> },
@@ -679,6 +686,85 @@ fun HomeScreen(
                 }
             }
 
+            // ── Section 1.5: Dynamic Personalized Genre Recommendations ────
+            if (homeSmartRecommendation.tracks.isNotEmpty()) {
+                item(key = "home_smart_genre_recs", contentType = "smart_genre_section") {
+                    val recTitle = if (homeSmartRecommendation.activeGenre.isNotBlank()) {
+                        "Because you listen to ${homeSmartRecommendation.activeGenre}"
+                    } else {
+                        "Picked for your vibe"
+                    }
+                    val recSubtitle = if (homeSmartRecommendation.topGenres.isNotEmpty()) {
+                        "Based on your top genres • ${homeSmartRecommendation.topGenres.joinToString(", ")}"
+                    } else {
+                        "Tailored to your listening taste"
+                    }
+                    HomeGroupedSection(
+                        title = recTitle,
+                        subtitle = recSubtitle,
+                        shape = RoundedCornerShape(8.dp),
+                        showShuffleIcon = true,
+                        showPlayAll = true,
+                        onShuffleClick = { onPlayTracks(homeSmartRecommendation.tracks, true) },
+                        onPlayAllClick = { onPlayTracks(homeSmartRecommendation.tracks, false) }
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (homeSmartRecommendation.topGenres.size > 1) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(
+                                        items = homeSmartRecommendation.topGenres,
+                                        key = { "vibe_chip_$it" },
+                                        contentType = { "vibe_chip" }
+                                    ) { genreChip ->
+                                        val isSelected = genreChip.equals(homeSmartRecommendation.activeGenre, ignoreCase = true)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) Color.White else Color(0xFF202024))
+                                                .bouncyClickable(pressedScale = 0.94f) {
+                                                    onVibeGenreSelect(genreChip)
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = genreChip,
+                                                color = if (isSelected) Color.Black else Color.White,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(
+                                    items = homeSmartRecommendation.tracks,
+                                    key = { "smart_${it.id}" },
+                                    contentType = { "track_card" }
+                                ) { track ->
+                                    val isCurrent = currentTrack?.id == track.id
+                                    EditorialCard(
+                                        artworkUrl = track.artworkUrl,
+                                        title = track.title,
+                                        subtitle = track.artist,
+                                        showPlayOverlay = true,
+                                        isPlaying = isPlaying && isCurrent,
+                                        onClick = { onTrackClick(track, homeSmartRecommendation.tracks) },
+                                        onPlayOverlayClick = { onTrackClick(track, homeSmartRecommendation.tracks) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ── Section 2: Fresh finds ────
             item(key = "home_fresh_finds", contentType = "carousel_section") {
                 HomeGroupedSection(
@@ -808,6 +894,99 @@ fun HomeScreen(
                                     onOpenArtistDetail(artist.name, true)
                                 }
                             )
+                        }
+                    }
+                }
+            }
+
+            // ── Section 5.5: Songs by Followed Artists (Only visible when following >= 1 artist) ────
+            if (followedArtists.isNotEmpty() && followedArtistsTracks.isNotEmpty()) {
+                item(key = "home_followed_artists_songs", contentType = "followed_artists_section") {
+                    HomeGroupedSection(
+                        title = "Songs by Followed Artists",
+                        subtitle = "Fresh picks from artists you follow",
+                        shape = RoundedCornerShape(8.dp),
+                        showShuffleIcon = true,
+                        showPlayAll = true,
+                        onShuffleClick = { onPlayTracks(followedArtistsTracks, true) },
+                        onPlayAllClick = { onPlayTracks(followedArtistsTracks, false) }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val displayFollowedTracks = followedArtistsTracks.take(6)
+                            displayFollowedTracks.forEachIndexed { idx, track ->
+                                val isCurrent = currentTrack?.id == track.id
+                                val rowShape = when {
+                                    displayFollowedTracks.size == 1 -> RoundedCornerShape(18.dp)
+                                    idx == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+                                    idx == displayFollowedTracks.lastIndex -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+                                    else -> RoundedCornerShape(6.dp)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(rowShape)
+                                        .background(Color(0xFF18181C))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .bouncyClickable(pressedScale = 0.98f) {
+                                                onTrackClick(track, followedArtistsTracks)
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        VybeTrackArtwork(
+                                            track = track,
+                                            modifier = Modifier.size(48.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title,
+                                                color = if (isCurrent) Color(track.defaultDominantColorHex) else Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = track.artist,
+                                                color = Color(0xFF9A9AA0),
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF242428))
+                                            .bouncyClickable(pressedScale = 0.88f) {
+                                                onTrackOptionClick(track)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = androidx.compose.material.icons.Icons.Default.MoreVert,
+                                            contentDescription = "Options",
+                                            tint = Color(0xFF9A9AA0),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

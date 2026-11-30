@@ -112,14 +112,24 @@ object VybeAudioEffectsManager {
             val minMb = range?.getOrNull(0) ?: -1500
             val maxMb = range?.getOrNull(1) ?: 1500
 
-            for (i in 0 until minOf(numBands, 5)) {
-                val gainDb = prefs.getFloat("$KEY_BAND_PREFIX$i", 0f).coerceIn(MIN_SAFE_GAIN_DB, MAX_SAFE_GAIN_DB)
+            val bandCount = minOf(numBands, 5)
+            val rawGains = FloatArray(bandCount) { i ->
+                val raw = prefs.getFloat("$KEY_BAND_PREFIX$i", 0f).coerceIn(MIN_SAFE_GAIN_DB, MAX_SAFE_GAIN_DB)
+                // Prevent harsh 4-8 kHz ear-fatigue spikes on upper-mid/treble bands (indices 3, 4)
+                if (i >= 3) raw.coerceAtMost(3.0f) else raw
+            }
+            // Gentle -1.5 dB headroom limiting / pre-attenuation so positive EQ boosts never digitally clip
+            val maxPositiveBoost = rawGains.maxOrNull()?.coerceAtLeast(0f) ?: 0f
+            val headroomOffsetDb = if (maxPositiveBoost > 0f) -(1.5f + (maxPositiveBoost * 0.35f)) else 0f
+
+            for (i in 0 until bandCount) {
+                val safeDb = (rawGains[i] + headroomOffsetDb).coerceIn(MIN_SAFE_GAIN_DB, MAX_SAFE_GAIN_DB)
                 // 1 dB = 100 millibels
-                val targetMb = (gainDb * 100).toInt().coerceIn(minMb.toInt(), maxMb.toInt()).toShort()
+                val targetMb = (safeDb * 100).toInt().coerceIn(minMb.toInt(), maxMb.toInt()).toShort()
                 eq.setBandLevel(i.toShort(), targetMb)
             }
             eq.enabled = true
-            Log.i(TAG, "Internal Equalizer enabled with safe studio tuning [-6dB..+6dB] on session=$sessionId")
+            Log.i(TAG, "Internal Equalizer enabled with warm headroom limiting (offset=${"%.1f".format(headroomOffsetDb)} dB) on session=$sessionId")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to configure internal Equalizer for session=$sessionId: ${e.message}")
             releaseInternalEqualizer()

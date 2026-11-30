@@ -158,7 +158,9 @@ import com.vybe.music.model.Track
 import com.vybe.music.ui.components.bouncyClickable
 import com.vybe.music.ui.theme.AmoledBlack
 import com.vybe.music.ui.theme.PureWhite
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -310,6 +312,7 @@ fun LibraryScreen(
     onTrackClick: (Track, List<Track>) -> Unit = { _, _ -> },
     onPlayTracks: (List<Track>, Boolean) -> Unit = { _, _ -> },
     onRemoveTrackFromPlaylist: (String, String) -> Unit = { _, _ -> },
+    onRestoreTrackToPlaylist: (String, Track, Int) -> Unit = { _, _, _ -> },
     onOpenArtistDetail: (String) -> Unit = {},
     onDetailStateChanged: (Boolean) -> Unit = {},
     userPhotoUrl: String? = null,
@@ -547,6 +550,7 @@ fun LibraryScreen(
                     pinnedPlaylistIds = if (isPinned) pinnedPlaylistIds - pl.id else pinnedPlaylistIds + pl.id
                 },
                 onDeleteTrack = { trId -> onRemoveTrackFromPlaylist(pl.id, trId) },
+                onUndoRemoveTrack = { track, idx -> onRestoreTrackToPlaylist(pl.id, track, idx) },
                 onOpenArtistDetail = onOpenArtistDetail,
                 onSaveOrder = { onUpdatePlaylistTracks(pl.id, it) },
                 onDownloadAll = { onDownloadAllTracks(it) },
@@ -2579,6 +2583,7 @@ fun PlaylistDetailScreen(
     isLikedSongs: Boolean = false,
     customCoverUrl: String? = null,
     onDeleteTrack: (String) -> Unit = {},
+    onUndoRemoveTrack: ((Track, Int) -> Unit)? = null,
     onOpenArtistDetail: (String) -> Unit = {},
     onDeletePlaylist: () -> Unit = {},
     onSaveOrder: ((List<Track>) -> Unit)? = null,
@@ -2602,6 +2607,13 @@ fun PlaylistDetailScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
+    val isCustomUserPlaylist = !isDownloads && !isLikedSongs &&
+        !playlistId.isNullOrBlank() &&
+        playlistId != "local_audio" &&
+        playlistId != "downloads" &&
+        playlistId != "liked_songs"
 
     var localTracks by remember(tracks) { mutableStateOf(tracks) }
     var isReorderMode by remember { mutableStateOf(false) }
@@ -3186,6 +3198,7 @@ fun PlaylistDetailScreen(
                 val trackCardShape = getTrackCardShape(index, displayedTracks.size)
                 var showTrackMenu by remember { mutableStateOf(false) }
 
+                val trackCardContent: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3412,11 +3425,91 @@ fun PlaylistDetailScreen(
                         }
                     }
                 }
+                } // end trackCardContent
+
+                if (isCustomUserPlaylist && !isReorderMode) {
+                    val dismissState = androidx.compose.material3.rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value == androidx.compose.material3.SwipeToDismissBoxValue.EndToStart) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val removedIndex = index
+                                onDeleteTrack(track.id)
+                                snackbarScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "Removed from $title",
+                                        actionLabel = if (onUndoRemoveTrack != null) "Undo" else null,
+                                        duration = androidx.compose.material3.SnackbarDuration.Short
+                                    )
+                                    if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                                        onUndoRemoveTrack?.invoke(track, removedIndex)
+                                    }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    )
+                    androidx.compose.material3.SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = false,
+                        enableDismissFromEndToStart = true,
+                        backgroundContent = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp)
+                                    .clip(trackCardShape)
+                                    .background(Color(0xFFB3261E))
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Remove",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Remove",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        },
+                        content = { trackCardContent() }
+                    )
+                } else {
+                    trackCardContent()
+                }
             }
 
             item {
                 Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+
+        androidx.compose.material3.SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = contentPadding.calculateBottomPadding() + 12.dp)
+        ) { data ->
+            androidx.compose.material3.Snackbar(
+                snackbarData = data,
+                containerColor = Color(0xFF1C1C20),
+                contentColor = Color.White,
+                actionColor = Color.White,
+                shape = RoundedCornerShape(16.dp)
+            )
         }
 
         // ── Top Navigation Bar: Floating Buttons over Artwork ─────────────────

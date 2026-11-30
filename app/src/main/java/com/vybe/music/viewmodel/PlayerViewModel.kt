@@ -286,6 +286,23 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _customPlaylists = MutableStateFlow<List<CustomPlaylist>>(localMusicStorage.getCustomPlaylists())
     val customPlaylists: StateFlow<List<CustomPlaylist>> = _customPlaylists.asStateFlow()
 
+    private val _followedArtists = MutableStateFlow<List<com.vybe.music.model.FollowedArtist>>(localMusicStorage.getFollowedArtists())
+    val followedArtists: StateFlow<List<com.vybe.music.model.FollowedArtist>> = _followedArtists.asStateFlow()
+
+    private val _followedArtistsTracks = MutableStateFlow<List<Track>>(emptyList())
+    val followedArtistsTracks: StateFlow<List<Track>> = _followedArtistsTracks.asStateFlow()
+
+    private var followedTracksJob: Job? = null
+
+    private val _currentTrackGenre = MutableStateFlow("")
+    val currentTrackGenre: StateFlow<String> = _currentTrackGenre.asStateFlow()
+
+    private val _trackGenresMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val trackGenresMap: StateFlow<Map<String, String>> = _trackGenresMap.asStateFlow()
+
+    private val _homeSmartRecommendation = MutableStateFlow(com.vybe.music.data.HomeSmartRecommendation())
+    val homeSmartRecommendation: StateFlow<com.vybe.music.data.HomeSmartRecommendation> = _homeSmartRecommendation.asStateFlow()
+
     private val _syncedPlaylistSession = MutableStateFlow<SyncedPlaylistSession?>(null)
     val syncedPlaylistSession: StateFlow<SyncedPlaylistSession?> = _syncedPlaylistSession.asStateFlow()
 
@@ -545,6 +562,18 @@ class PlayerViewModel @JvmOverloads constructor(
         }
 
         restoreActiveSyncedPair()
+        if (_followedArtists.value.isNotEmpty()) {
+            refreshFollowedArtistsTracks()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                storage = localMusicStorage,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                selectedGenres = _selectedGenres.value
+            )
+            refreshHomeSmartRecommendations()
+        }
 
         if (com.vybe.music.data.repository.LocalAudioRepository.hasAudioPermission(getApplication())) {
             scanLocalAudio()
@@ -989,6 +1018,17 @@ class PlayerViewModel @JvmOverloads constructor(
 
                 val fetchedCandidates = mutableListOf<Track>()
 
+                // 0. Smart genre + artist affinity autoplay tracks
+                fetchedCandidates.addAll(
+                    com.vybe.music.data.SmartRecommendationEngine.fetchAutoplayTracks(
+                        storage = localMusicStorage,
+                        musicRepository = musicRepository,
+                        currentTrack = current,
+                        existingIds = existingIds,
+                        existingKeys = existingTitles
+                    )
+                )
+
                 // 1. Fetch tracks for the current primary artist or user's top artist
                 val artistResult = musicRepository.getArtistTracks(primaryArtist)
                 artistResult.getOrNull()?.let { tracks ->
@@ -1295,6 +1335,8 @@ class PlayerViewModel @JvmOverloads constructor(
                     offlineDownloadManager.reconcileWithMediaStore()
                     withTimeout(10_000L) {
                         loadGlobalTop5Daily(forceRefresh = true)
+                        refreshFollowedArtistsTracks()
+                        refreshHomeSmartRecommendations(forceRefresh = true)
                         loadSpotlightArtists(forceRefresh = true)
                         loadTrendingTracks(forceRefresh = true)
                         generatePersonalizedFeed()
@@ -1665,6 +1707,7 @@ class PlayerViewModel @JvmOverloads constructor(
         _queue.value = listToPlay
         val current = listToPlay[safeIndex]
         _currentTrack.value = current
+        resolveGenreForTrack(current)
         _durationMs.value = current.durationMs
         _playbackPositionMs.value = 0L
         _dynamicColor.value = Color(current.defaultDominantColorHex)
@@ -1737,13 +1780,17 @@ class PlayerViewModel @JvmOverloads constructor(
                         }
                     } else {
                         Log.e("VYBE_PLAYER", "Failed to resolve full stream for '${current.title}'")
+                        isLoadingNewTrack = false
                         _isBuffering.value = false
+                        _isPlaying.value = false
                     }
                 } catch (e: Exception) {
                     if (e !is kotlinx.coroutines.CancellationException) {
                         Log.e("VYBE_PLAYER", "Stream resolution error: ${e.message}", e)
                     }
+                    isLoadingNewTrack = false
                     _isBuffering.value = false
+                    _isPlaying.value = false
                 }
             }
         } else {
@@ -2068,6 +2115,9 @@ class PlayerViewModel @JvmOverloads constructor(
 
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
+        if (controller.playbackState == Player.STATE_IDLE || controller.mediaItemCount == 0) {
+            return
+        }
         try {
             val bounded = positionMs.coerceIn(0L, _durationMs.value)
             pendingSeekPositionMs = bounded
@@ -2080,6 +2130,17 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     fun nextTrack() {
+        val skippedTrack = _currentTrack.value
+        if (skippedTrack != null && !skippedTrack.isLocal && currentTrackListenedMs in 1L..14_999L) {
+            viewModelScope.launch(Dispatchers.IO) {
+                com.vybe.music.data.TasteProfileManager.recordSignal(
+                    storage = localMusicStorage,
+                    track = skippedTrack,
+                    genreDelta = -2.0f,
+                    artistDelta = -2.0f
+                )
+            }
+        }
         val controller = mediaController
         _playbackPositionMs.value = 0L
         if (_isVideoMode.value) {
@@ -2513,9 +2574,26 @@ class PlayerViewModel @JvmOverloads constructor(
             val removed = currentList.removeAt(existingIndex)
             currentFavs.remove(removed.id)
             currentFavs.remove(track.id)
+            viewModelScope.launch(Dispatchers.IO) {
+                com.vybe.music.data.TasteProfileManager.recordSignal(
+                    storage = localMusicStorage,
+                    track = track,
+                    genreDelta = -3.0f,
+                    artistDelta = -3.0f
+                )
+            }
         } else {
             currentList.add(0, track)
             currentFavs.add(track.id)
+            viewModelScope.launch(Dispatchers.IO) {
+                com.vybe.music.data.TasteProfileManager.recordSignal(
+                    storage = localMusicStorage,
+                    track = track,
+                    genreDelta = 5.0f,
+                    artistDelta = 5.0f
+                )
+                refreshHomeSmartRecommendations()
+            }
         }
         _likedTracks.value = currentList
         _favoriteTrackIds.value = currentFavs
@@ -2586,6 +2664,18 @@ class PlayerViewModel @JvmOverloads constructor(
         val currentSession = _syncedPlaylistSession.value
         if (currentSession != null && (currentSession.playlistAId == playlistId || currentSession.playlistBId == playlistId)) {
             restoreActiveSyncedPair()
+        if (_followedArtists.value.isNotEmpty()) {
+            refreshFollowedArtistsTracks()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                storage = localMusicStorage,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                selectedGenres = _selectedGenres.value
+            )
+            refreshHomeSmartRecommendations()
+        }
         }
     }
 
@@ -2596,6 +2686,18 @@ class PlayerViewModel @JvmOverloads constructor(
         val currentSession = _syncedPlaylistSession.value
         if (currentSession != null && (currentSession.playlistAId == "liked_songs" || currentSession.playlistBId == "liked_songs")) {
             restoreActiveSyncedPair()
+        if (_followedArtists.value.isNotEmpty()) {
+            refreshFollowedArtistsTracks()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                storage = localMusicStorage,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                selectedGenres = _selectedGenres.value
+            )
+            refreshHomeSmartRecommendations()
+        }
         }
     }
 
@@ -2762,14 +2864,55 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     // ── Overflow Menu Player Actions ──
+    fun resolveGenreForTrack(track: Track) {
+        val cached = com.vybe.music.data.TrackGenreResolver.getCachedGenre(localMusicStorage, track)
+        if (!cached.isNullOrBlank()) {
+            _trackGenresMap.value = _trackGenresMap.value + (track.id to cached)
+            if (_currentTrack.value?.id == track.id) {
+                _currentTrackGenre.value = cached
+            }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = com.vybe.music.data.TrackGenreResolver.resolveGenre(localMusicStorage, track)
+            _trackGenresMap.value = _trackGenresMap.value + (track.id to resolved)
+            if (_currentTrack.value?.id == track.id) {
+                _currentTrackGenre.value = resolved
+            }
+        }
+    }
+
+    fun refreshHomeSmartRecommendations(selectedGenreOverride: String? = null, forceRefresh: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val rec = com.vybe.music.data.SmartRecommendationEngine.loadHomeRecommendations(
+                    storage = localMusicStorage,
+                    musicRepository = musicRepository,
+                    selectedGenreOverride = selectedGenreOverride,
+                    forceRefresh = forceRefresh
+                )
+                _homeSmartRecommendation.value = rec
+            } catch (e: Exception) {
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    Log.w("PlayerViewModel", "Smart Home recommendation refresh failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun selectHomeVibeGenre(genre: String) {
+        refreshHomeSmartRecommendations(selectedGenreOverride = genre, forceRefresh = true)
+    }
+
     fun startMixWithTrack(track: Track) {
         viewModelScope.launch {
             showBanner("Starting mix with ${track.title}...")
             try {
-                val seed = "${track.artist} ${track.title}"
-                val searchResult = musicRepository.searchTracks(seed)
-                val fetched = searchResult.getOrNull()?.filter { it.id != track.id } ?: emptyList()
-                val mix = (listOf(track) + fetched).distinctBy { it.id }
+                val mix = com.vybe.music.data.SmartRecommendationEngine.buildSmartSongMix(
+                    storage = localMusicStorage,
+                    musicRepository = musicRepository,
+                    seedTrack = track
+                )
                 if (mix.isNotEmpty()) {
                     playQueue(mix, startIndex = 0)
                     showBanner("Mix started • ${mix.size} tracks")
@@ -2842,6 +2985,18 @@ class PlayerViewModel @JvmOverloads constructor(
             val currentSession = _syncedPlaylistSession.value
             if (currentSession != null && (customIds.contains(currentSession.playlistAId) || customIds.contains(currentSession.playlistBId))) {
                 restoreActiveSyncedPair()
+        if (_followedArtists.value.isNotEmpty()) {
+            refreshFollowedArtistsTracks()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                storage = localMusicStorage,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                selectedGenres = _selectedGenres.value
+            )
+            refreshHomeSmartRecommendations()
+        }
             }
         }
         if (addedCount == 1 && playlistName.isNotBlank()) {
@@ -2849,9 +3004,19 @@ class PlayerViewModel @JvmOverloads constructor(
         } else if (addedCount > 1) {
             showBanner("Added to $addedCount playlists")
         }
+        if (addedCount > 0) {
+            viewModelScope.launch(Dispatchers.IO) {
+                com.vybe.music.data.TasteProfileManager.recordSignal(
+                    storage = localMusicStorage,
+                    track = track,
+                    genreDelta = 4.0f,
+                    artistDelta = 4.0f
+                )
+            }
+        }
     }
 
-    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String, showFeedbackBanner: Boolean = true) {
         if (playlistId == "liked_songs") {
             val track = _likedTracks.value.find { it.id == trackId }
             if (track != null) {
@@ -2863,7 +3028,104 @@ class PlayerViewModel @JvmOverloads constructor(
         val updatedTracks = playlist.tracks.filter { it.id != trackId }
         updatePlaylistTracks(playlistId, updatedTracks)
         localMusicStorage.removeTrackFromPlaylist(playlistId, trackId)
-        showBanner("Removed from ${playlist.title}")
+        if (showFeedbackBanner) {
+            showBanner("Removed from ${playlist.title}")
+        }
+    }
+
+    fun restoreTrackToPlaylist(playlistId: String, track: Track, index: Int? = null) {
+        val playlist = _customPlaylists.value.find { it.id == playlistId } ?: return
+        if (playlist.tracks.any { it.id == track.id }) return
+        val mutable = playlist.tracks.toMutableList()
+        val insertIdx = (index ?: mutable.size).coerceIn(0, mutable.size)
+        mutable.add(insertIdx, track)
+        updatePlaylistTracks(playlistId, mutable)
+    }
+
+    fun isArtistFollowed(nameOrId: String): Boolean {
+        val norm = nameOrId.trim().lowercase()
+        if (norm.isBlank()) return false
+        return _followedArtists.value.any {
+            it.name.trim().lowercase() == norm || it.id.trim().lowercase() == norm
+        }
+    }
+
+    fun toggleFollowArtist(name: String, imageUrl: String = "", id: String = "") {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        val norm = cleanName.lowercase()
+        val current = _followedArtists.value
+        val existing = current.firstOrNull {
+            it.name.trim().lowercase() == norm || (id.isNotBlank() && it.id.trim().lowercase() == id.trim().lowercase())
+        }
+        val updated = if (existing != null) {
+            current.filterNot { it.name.trim().lowercase() == norm }
+        } else {
+            val newId = id.ifBlank { cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_') }
+            listOf(
+                com.vybe.music.model.FollowedArtist(
+                    id = newId,
+                    name = cleanName,
+                    imageUrl = imageUrl,
+                    followedAtMs = System.currentTimeMillis()
+                )
+            ) + current
+        }
+        _followedArtists.value = updated
+        localMusicStorage.saveFollowedArtists(updated)
+        scheduleCloudSync()
+        refreshFollowedArtistsTracks()
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.recordArtistFollow(
+                storage = localMusicStorage,
+                artistName = cleanName,
+                delta = if (existing != null) -3.0f else 6.0f
+            )
+            refreshHomeSmartRecommendations()
+        }
+    }
+
+    fun refreshFollowedArtistsTracks() {
+        val followed = _followedArtists.value
+        if (followed.isEmpty()) {
+            followedTracksJob?.cancel()
+            _followedArtistsTracks.value = emptyList()
+            return
+        }
+        followedTracksJob?.cancel()
+        followedTracksJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targetArtists = followed.take(6)
+                val perArtistLists = targetArtists.map { artist ->
+                    try {
+                        val repoTracks = musicRepository.getArtistTracks(artist.name).getOrNull().orEmpty()
+                        if (repoTracks.isNotEmpty()) {
+                            repoTracks.take(5)
+                        } else {
+                            musicRepository.searchTracks(artist.name).getOrNull().orEmpty().take(5)
+                        }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+                val interleaved = mutableListOf<Track>()
+                val seenIds = HashSet<String>()
+                val maxLen = perArtistLists.maxOfOrNull { it.size } ?: 0
+                for (i in 0 until maxLen) {
+                    for (list in perArtistLists) {
+                        val t = list.getOrNull(i) ?: continue
+                        if (seenIds.add(t.id)) {
+                            interleaved.add(t)
+                        }
+                    }
+                }
+                _followedArtistsTracks.value = interleaved.take(20)
+            } catch (e: Exception) {
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    Log.w("PlayerViewModel", "Error fetching followed artists tracks: ${e.message}")
+                }
+            }
+        }
     }
 
     fun createPlaylistWithTrack(title: String, track: Track) {
@@ -2983,6 +3245,11 @@ class PlayerViewModel @JvmOverloads constructor(
 
                 _customPlaylists.value = merged.customPlaylists
                 localMusicStorage.saveCustomPlaylists(merged.customPlaylists)
+                _followedArtists.value = merged.followedArtists
+                localMusicStorage.saveFollowedArtists(merged.followedArtists)
+                if (merged.followedArtists.isNotEmpty()) {
+                    refreshFollowedArtistsTracks()
+                }
 
                 _playbackStats.value = merged.playbackStats
                 localMusicStorage.savePlaybackStats(merged.playbackStats)
@@ -3015,6 +3282,11 @@ class PlayerViewModel @JvmOverloads constructor(
 
                 _customPlaylists.value = merged.customPlaylists
                 localMusicStorage.saveCustomPlaylists(merged.customPlaylists)
+                _followedArtists.value = merged.followedArtists
+                localMusicStorage.saveFollowedArtists(merged.followedArtists)
+                if (merged.followedArtists.isNotEmpty()) {
+                    refreshFollowedArtistsTracks()
+                }
 
                 _playbackStats.value = merged.playbackStats
                 localMusicStorage.savePlaybackStats(merged.playbackStats)
@@ -3064,6 +3336,18 @@ class PlayerViewModel @JvmOverloads constructor(
             _favoriteTrackIds.value = (localMusicStorage.getFavoriteTrackIds() + newLiked.map { it.id }).toSet()
             _customPlaylists.value = localMusicStorage.getCustomPlaylists()
             restoreActiveSyncedPair()
+        if (_followedArtists.value.isNotEmpty()) {
+            refreshFollowedArtistsTracks()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                storage = localMusicStorage,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                selectedGenres = _selectedGenres.value
+            )
+            refreshHomeSmartRecommendations()
+        }
             _playbackStats.value = localMusicStorage.getPlaybackStats()
             _recentSearches.value = localMusicStorage.getRecentSearches()
             _searchQuery.value = ""
@@ -3138,6 +3422,18 @@ class PlayerViewModel @JvmOverloads constructor(
                 _favoriteTrackIds.value = localMusicStorage.getFavoriteTrackIds()
                 _customPlaylists.value = localMusicStorage.getCustomPlaylists()
             restoreActiveSyncedPair()
+        if (_followedArtists.value.isNotEmpty()) {
+            refreshFollowedArtistsTracks()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                storage = localMusicStorage,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                selectedGenres = _selectedGenres.value
+            )
+            refreshHomeSmartRecommendations()
+        }
                 _playbackStats.value = localMusicStorage.getPlaybackStats()
 
                 localMusicStorage.getSelectedArtists().firstOrNull()?.let {
@@ -3293,6 +3589,13 @@ class PlayerViewModel @JvmOverloads constructor(
                                 }
                                 _playbackStats.value = scrobbledStats
                                 scheduleCloudSync()
+                                com.vybe.music.data.TasteProfileManager.recordSignal(
+                                    storage = localMusicStorage,
+                                    track = track,
+                                    genreDelta = 3.0f,
+                                    artistDelta = 3.0f,
+                                    recordAsRecentlyPlayed = true
+                                )
                                 Log.d("PlayerViewModel", "Recorded valid scrobble for: ${track.title} (listened ${currentTrackListenedMs}ms, threshold ${scrobbleThreshold}ms)")
                             }
                         }

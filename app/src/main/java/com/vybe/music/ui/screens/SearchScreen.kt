@@ -254,6 +254,42 @@ fun SearchScreen(
             }
         }
 
+        // ── 1.5 Borderless AMOLED Filter Pills (All, Songs, YouTube, Artists, Albums) ──
+        var selectedFilter by remember { mutableStateOf("All") }
+        if (searchQuery.isNotBlank()) {
+            val filterOptions = listOf("All", "Songs", "YouTube", "Artists", "Albums")
+            androidx.compose.foundation.lazy.LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(
+                    items = filterOptions,
+                    key = { "search_filter_$it" },
+                    contentType = { "filter_chip" }
+                ) { option ->
+                    val isSelected = selectedFilter == option
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isSelected) Color.White else Color(0xFF18181C))
+                            .bouncyClickable(pressedScale = 0.94f) { selectedFilter = option }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = option,
+                            color = if (isSelected) Color.Black else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
         // ── 2. Content Area (Empty Query State or Active Search Results) ──
         LazyColumn(
             state = listState,
@@ -359,9 +395,18 @@ fun SearchScreen(
                 }
             } else {
                 // ── Active Search Results State ──
+                val displayResults = when (selectedFilter) {
+                    "Songs" -> searchResults.filter { !it.album.startsWith("YouTube") && !it.album.contains("Uploaded by") }
+                        .ifEmpty { searchResults }
+                    "YouTube" -> searchResults.filter { it.id.length == 11 || it.album.startsWith("YouTube") || it.album.contains("Uploaded by") }
+                        .ifEmpty { searchResults }
+                    "Albums" -> searchResults.filter { it.album.isNotBlank() && !it.album.startsWith("YouTube") }
+                        .ifEmpty { searchResults }
+                    else -> searchResults
+                }
 
                 // ── 0. Top Search Artist Spotlight Hero Card (Index 0) ──
-                if (effectiveMatchedArtist != null) {
+                if (effectiveMatchedArtist != null && (selectedFilter == "All" || selectedFilter == "Artists")) {
                     item(key = "search_artist_spotlight_${effectiveMatchedArtist.name}", contentType = "artist_spotlight") {
                         AnimatedVisibility(
                             visible = true,
@@ -392,7 +437,7 @@ fun SearchScreen(
                     item {
                         SearchScreenSkeleton()
                     }
-                } else if (!isSearching && searchResults.isEmpty() && effectiveMatchedArtist == null) {
+                } else if (!isSearching && displayResults.isEmpty() && effectiveMatchedArtist == null) {
                     item {
                         Box(
                             modifier = Modifier
@@ -407,9 +452,9 @@ fun SearchScreen(
                             )
                         }
                     }
-                } else if (searchResults.isNotEmpty()) {
+                } else if (displayResults.isNotEmpty()) {
                     // Top Song Hero Card (first result)
-                    val topSong = searchResults.first()
+                    val topSong = displayResults.first()
                     item(key = "top_song_${topSong.id}", contentType = "top_song") {
                         Box(
                             modifier = Modifier
@@ -502,7 +547,7 @@ fun SearchScreen(
                     }
 
                     // Remaining Results List
-                    val remainingTracks = searchResults.drop(1).distinctBy { it.id }
+                    val remainingTracks = displayResults.drop(1).distinctBy { it.id }
                     itemsIndexed(
                         items = remainingTracks,
                         key = { _, track -> track.id },

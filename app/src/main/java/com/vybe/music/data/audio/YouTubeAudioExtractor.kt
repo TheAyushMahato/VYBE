@@ -86,13 +86,23 @@ object YouTubeAudioExtractor {
 
     val CLIENT_IOS = InnerTubeClient(
         name = "IOS",
-        version = "19.29.1",
+        version = "20.10.4",
         clientNumber = "5",
-        userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X; en_US)",
+        userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         deviceMake = "Apple",
         deviceModel = "iPhone16,2",
         osName = "iOS",
-        osVersion = "17.5.1.21F90"
+        osVersion = "18.3.2.22D82"
+    )
+
+    val CLIENT_ANDROID = InnerTubeClient(
+        name = "ANDROID",
+        version = "20.10.38",
+        clientNumber = "3",
+        userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+        osName = "Android",
+        osVersion = "14",
+        androidSdkVersion = 34
     )
 
     val CLIENT_WEB_REMIX = InnerTubeClient(
@@ -106,8 +116,9 @@ object YouTubeAudioExtractor {
 
     val INNER_TUBE_CLIENTS = listOf(
         CLIENT_ANDROID_VR,
-        CLIENT_TVHTML5,
         CLIENT_IOS,
+        CLIENT_ANDROID,
+        CLIENT_TVHTML5,
         CLIENT_WEB_REMIX
     )
 
@@ -759,6 +770,11 @@ object YouTubeAudioExtractor {
                     addProperty("gl", "US")
                 }
                 add("client", clientObj)
+                if (client.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+                    add("thirdParty", JsonObject().apply {
+                        addProperty("embedUrl", "https://www.youtube.com/")
+                    })
+                }
             }
             add("context", contextObj)
             addProperty("videoId", videoId)
@@ -797,7 +813,13 @@ object YouTubeAudioExtractor {
             return emptyList()
         }
 
-        val streamingData = pRoot.getAsJsonObject("streamingData") ?: return emptyList()
+        val streamingData = pRoot.getAsJsonObject("streamingData") ?: run {
+            val playability = pRoot.getAsJsonObject("playabilityStatus")
+            val status = playability?.get("status")?.asString ?: "UNKNOWN"
+            val reason = playability?.get("reason")?.asString ?: ""
+            Log.w(TAG, "InnerTube client '${client.name}' returned no streamingData for $videoId: status=$status reason=$reason")
+            return emptyList()
+        }
         val adaptiveFormats = streamingData.getAsJsonArray("adaptiveFormats") ?: return emptyList()
 
         val audioCandidates = mutableListOf<AdaptiveAudioStream>()

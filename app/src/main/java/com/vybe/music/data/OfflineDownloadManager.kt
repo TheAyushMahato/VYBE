@@ -603,39 +603,70 @@ class OfflineDownloadManager(
                     continue
                 }
 
-                // 2. Cache artwork locally in filesDir/downloads/covers/
+                // 2. Cache artwork locally in filesDir/downloads/covers/ (with hqdefault fallback if maxresdefault 404s)
                 var localArtUri = track.artworkUrl
-                val validExistingCover = ArtworkRepairManager.getValidLocalCover(context, track.id)
-                if (validExistingCover != null) {
-                    localArtUri = Uri.fromFile(validExistingCover).toString()
+                var artFileForEmbedding: File? = ArtworkRepairManager.getValidLocalCover(context, track.id)
+                if (artFileForEmbedding != null) {
+                    localArtUri = Uri.fromFile(artFileForEmbedding).toString()
                 } else {
                     val coversDir = File(context.filesDir, "downloads/covers").apply { mkdirs() }
                     val artFile = File(coversDir, "${track.id}.jpg")
-                    val artUrlToDownload = if (track.artworkUrl.isNotBlank() && !track.artworkUrl.startsWith("file://")) {
+                    val primaryArtUrl = if (track.artworkUrl.isNotBlank() && !track.artworkUrl.startsWith("file://")) {
                         track.artworkUrl
                     } else {
                         TrackArtworkRepairer.resolveRepairedArtwork(context, track)
                     }
 
-                    if (!artUrlToDownload.isNullOrBlank() && !artUrlToDownload.startsWith("file://")) {
+                    val artCandidates = buildList {
+                        if (!primaryArtUrl.isNullOrBlank() && !primaryArtUrl.startsWith("file://")) {
+                            add(primaryArtUrl)
+                            if (primaryArtUrl.contains("maxresdefault.jpg")) {
+                                add(primaryArtUrl.replace("maxresdefault.jpg", "hqdefault.jpg"))
+                            }
+                        }
+                        if (track.id.length == 11 && track.id.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) {
+                            add("https://i.ytimg.com/vi/${track.id}/hqdefault.jpg")
+                        }
+                    }.distinct()
+
+                    for (candidateArtUrl in artCandidates) {
                         try {
-                            val artRequest = Request.Builder().url(artUrlToDownload).build()
+                            val artRequest = Request.Builder().url(candidateArtUrl).build()
                             httpClient.newCall(artRequest).execute().use { resp ->
                                 if (resp.isSuccessful && resp.body != null) {
-                                    resp.body!!.byteStream().use { input ->
-                                        FileOutputStream(artFile).use { out -> input.copyTo(out) }
+                                    val bytes = resp.body!!.bytes()
+                                    if (bytes.size > 1024) {
+                                        artFile.writeBytes(bytes)
                                     }
                                 }
                             }
+                            if (artFile.exists() && artFile.length() > 1024L) break
                         } catch (e: Exception) {
-                            Log.w("OfflineDownloadManager", "Failed caching offline artwork: ${e.message}")
+                            Log.w("OfflineDownloadManager", "Failed caching offline artwork from $candidateArtUrl: ${e.message}")
                         }
                     }
 
                     val validDownloadedCover = ArtworkRepairManager.getValidLocalCover(context, track.id)
                     if (validDownloadedCover != null) {
+                        artFileForEmbedding = validDownloadedCover
                         localArtUri = Uri.fromFile(validDownloadedCover).toString()
                     }
+                }
+
+                // 3. Embed official high-res cover art & metadata directly inside the saved audio file
+                try {
+                    val coverBytes = artFileForEmbedding?.takeIf { it.exists() && it.length() > 128L }?.readBytes()
+                    val embedded = com.vybe.music.data.audio.AudioMetadataEmbedder.embedMetadata(
+                        audioFile = targetFile,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        coverBytes = coverBytes,
+                        mimeType = downloadedMimeType
+                    )
+                    Log.i("OfflineDownloadManager", "Metadata & cover art embedded into '${targetFile.name}': $embedded (cover=${coverBytes?.size ?: 0} bytes)")
+                } catch (e: Exception) {
+                    Log.w("OfflineDownloadManager", "Metadata embedding skipped for '${track.title}': ${e.message}")
                 }
 
                 val properDuration = if (track.durationMs > 45000L) track.durationMs else 210000L
