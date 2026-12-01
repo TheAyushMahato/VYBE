@@ -80,6 +80,7 @@ import coil.request.ImageRequest
 import com.vybe.music.model.Track
 import com.vybe.music.ui.components.VybeTrackArtwork
 import com.vybe.music.ui.theme.PureWhite
+import com.vybe.music.utils.VybeHaptics
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.hazeChild
@@ -205,6 +206,7 @@ fun MiniPlayer(
     if (track == null) return
 
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -397,7 +399,7 @@ fun MiniPlayer(
 
                                     if (isHorizontal == true && isNext) {
                                         // ── Horizontal Commit Next ──
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        VybeHaptics.click(context)
                                         scope.launch {
                                             dragOffsetX.animateTo(
                                                 with(density) { 110.dp.toPx() },
@@ -414,7 +416,7 @@ fun MiniPlayer(
                                         }
                                     } else if (isHorizontal == true && isPrev) {
                                         // ── Horizontal Commit Prev ──
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        VybeHaptics.click(context)
                                         scope.launch {
                                             dragOffsetX.animateTo(
                                                 with(density) { -110.dp.toPx() },
@@ -431,7 +433,7 @@ fun MiniPlayer(
                                         }
                                     } else if (isHorizontal == false && isDismiss) {
                                         // ── Vertical Commit Dismiss ──
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        VybeHaptics.confirm(context)
                                         scope.launch {
                                             launch {
                                                 dragOffsetY.animateTo(
@@ -445,7 +447,7 @@ fun MiniPlayer(
                                         }
                                     } else {
                                         // ── Tap Anywhere on Mini-Player Body (Album Art, Title, Artist, or Empty Pill Area) or Swipe Up ──
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        VybeHaptics.tick(context)
                                         scope.launch {
                                             launch {
                                                 dragOffsetX.animateTo(
@@ -512,7 +514,7 @@ fun MiniPlayer(
 
                                         if (abs(totalDx) >= skipThresholdPx && !hasTriggeredThresholdHaptic) {
                                             hasTriggeredThresholdHaptic = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            VybeHaptics.tick(context)
                                         } else if (abs(totalDx) < skipThresholdPx) {
                                             hasTriggeredThresholdHaptic = false
                                         }
@@ -667,6 +669,7 @@ private fun RowScope.MiniPlayerContent(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit
 ) {
+    val context = LocalContext.current
     // ── Squircle Album Artwork ──
     VybeTrackArtwork(
         track = track,
@@ -740,7 +743,7 @@ private fun RowScope.MiniPlayerContent(
                             isPlayPressed = false
                         },
                         onTap = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            VybeHaptics.click(context)
                             onPlayPauseClick()
                         }
                     )
@@ -798,7 +801,7 @@ private fun RowScope.MiniPlayerContent(
                             isNextPressed = false
                         },
                         onTap = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            VybeHaptics.click(context)
                             onNextClick()
                         }
                     )

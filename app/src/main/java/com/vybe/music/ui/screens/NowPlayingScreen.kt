@@ -32,6 +32,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -83,7 +85,6 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -107,6 +108,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -186,7 +188,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import com.vybe.music.ui.components.liquidGlass
 import com.vybe.music.ui.theme.HeartActive
-import com.vybe.music.ui.theme.VybeGreen
+import com.vybe.music.utils.VybeHaptics
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.haze
@@ -231,7 +233,7 @@ fun NowPlayingScreen(
     repeatMode: RepeatMode,
     isFavorite: Boolean,
     dynamicColor: Color,
-    darkVibrantColor: Color = Color(0xFF121216),
+    darkVibrantColor: Color = Color(0xFF121212),
     vibrantColor: Color = dynamicColor,
     mutedColor: Color = darkVibrantColor,
     isVideoMode: Boolean = false,
@@ -283,6 +285,14 @@ fun NowPlayingScreen(
     val prevNudgeX = remember { Animatable(0f) }
     val nextNudgeX = remember { Animatable(0f) }
     val heartBounceScale = remember { Animatable(1f) }
+    val artworkPlayingScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.0f else 0.90f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = 320f
+        ),
+        label = "np_artwork_breath"
+    )
     var prevFavState by remember { mutableStateOf(isFavorite) }
     LaunchedEffect(isFavorite) {
         if (isFavorite && !prevFavState) {
@@ -420,7 +430,7 @@ fun NowPlayingScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF060608))
+            .background(Color(0xFF060606))
             .then(if (playerBlur > 0.dp) Modifier.blur(playerBlur) else Modifier)
     ) {
         // ── Backdrop container with Haze capture (Layers 1-4) ─────────────────
@@ -526,19 +536,41 @@ fun NowPlayingScreen(
                     label = "artworkAlpha"
                 )
                 if (artworkAlpha > 0.01f) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(highResArtworkUrl)
-                            .size(coil.size.Size.ORIGINAL)
-                            .precision(coil.size.Precision.EXACT)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = "${track.title} artwork",
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter,
-                        modifier = Modifier.fillMaxSize(),
-                        alpha = artworkAlpha
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = artworkPlayingScale
+                                scaleY = artworkPlayingScale
+                            }
+                    ) {
+                        AnimatedContent(
+                            targetState = track.id,
+                            transitionSpec = {
+                                (fadeIn(tween(240)) + scaleIn(
+                                    initialScale = 0.94f,
+                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+                                )).togetherWith(
+                                    fadeOut(tween(180)) + scaleOut(targetScale = 1.03f, animationSpec = tween(180))
+                                )
+                            },
+                            label = "np_artwork_switch"
+                        ) { _ ->
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(highResArtworkUrl)
+                                    .size(coil.size.Size.ORIGINAL)
+                                    .precision(coil.size.Precision.EXACT)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "${track.title} artwork",
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                modifier = Modifier.fillMaxSize(),
+                                alpha = artworkAlpha
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -562,7 +594,7 @@ fun NowPlayingScreen(
                         .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(20.dp))
                         .clipToBounds()
-                        .background(Color(0xFF0F0F12))
+                        .background(Color(0xFF0E0E0E))
                 ) {
                     AndroidView(
                         factory = { ctx ->
@@ -621,7 +653,7 @@ fun NowPlayingScreen(
                     .clip(CircleShape)
                     .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                     .vybeSpringClickable(pressedScale = 0.88f) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        VybeHaptics.click(context)
                         onCollapseClick()
                     },
                 contentAlignment = Alignment.Center
@@ -667,7 +699,7 @@ fun NowPlayingScreen(
                     .clip(CircleShape)
                     .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                     .vybeSpringClickable(pressedScale = 0.88f) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        VybeHaptics.click(context)
                         showOverflowSheet = true
                     },
                 contentAlignment = Alignment.Center
@@ -703,26 +735,37 @@ fun NowPlayingScreen(
                         .weight(1f)
                         .padding(end = 14.dp)
                 ) {
-                    Text(
-                        text = track.title,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = track.artist.uppercase(),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.8.sp,
-                        color = Color.White.copy(alpha = 0.78f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    AnimatedContent(
+                        targetState = track.id,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 6 })
+                                .togetherWith(fadeOut(tween(140)))
+                        },
+                        label = "np_title_switch"
+                    ) { _ ->
+                        Column {
+                            Text(
+                                text = track.title,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.3).sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = track.artist.uppercase(),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.8.sp,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 // 2 Circular Frosted Buttons (Left: Heart Like, Right: Download)
@@ -736,7 +779,7 @@ fun NowPlayingScreen(
                             .size(48.dp)
                             .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                             .vybeSpringClickable(pressedScale = 0.85f) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                VybeHaptics.confirm(context)
                                 onFavoriteToggle()
                             },
                         contentAlignment = Alignment.Center
@@ -754,40 +797,46 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    // Right circle: Download button: 48.dp circle with live progress and checkmark state
+                    // Right circle: Download button: 48.dp circle with live progress and crisp pure-white checkmark
+                    val downloadBadgeState = when {
+                        isDownloading -> "downloading"
+                        isDownloaded -> "downloaded"
+                        else -> "idle"
+                    }
                     Box(
                         modifier = Modifier
                             .size(48.dp)
                             .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                             .vybeSpringClickable(pressedScale = 0.85f) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                VybeHaptics.confirm(context)
                                 onDownloadClick()
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         AnimatedContent(
-                            targetState = isDownloaded,
+                            targetState = downloadBadgeState,
                             transitionSpec = {
-                                (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn())
-                                    .togetherWith(scaleOut() + fadeOut())
+                                (scaleIn(
+                                    initialScale = 0.72f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 420f)
+                                ) + fadeIn(tween(160)))
+                                    .togetherWith(scaleOut(targetScale = 0.72f) + fadeOut(tween(120)))
                             },
                             label = "download_circle_status"
-                        ) { downloaded ->
-                            if (isDownloading) {
-                                CircularProgressIndicator(
+                        ) { state ->
+                            when (state) {
+                                "downloading" -> CircularProgressIndicator(
                                     modifier = Modifier.size(19.dp),
                                     color = Color.White,
                                     strokeWidth = 2.dp
                                 )
-                            } else if (downloaded) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DownloadDone,
+                                "downloaded" -> Icon(
+                                    imageVector = Icons.Rounded.Check,
                                     contentDescription = "Downloaded",
-                                    tint = VybeGreen,
+                                    tint = Color.White,
                                     modifier = Modifier.size(21.dp)
                                 )
-                            } else {
-                                Icon(
+                                else -> Icon(
                                     imageVector = Icons.Rounded.Download,
                                     contentDescription = "Download",
                                     tint = Color.White,
@@ -853,7 +902,7 @@ fun NowPlayingScreen(
                         .size(64.dp)
                         .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                         .vybeSpringClickable(pressedScale = 0.88f, interactionSource = prevInteractionSource) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            VybeHaptics.click(context)
                             coroutineScope.launch {
                                 prevNudgeX.snapTo(-5f)
                                 prevNudgeX.animateTo(
@@ -895,7 +944,7 @@ fun NowPlayingScreen(
                         .graphicsLayer { alpha = pillAlpha }
                         .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                         .vybeSpringClickable(pressedScale = 0.93f, interactionSource = playPauseInteractionSource) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            VybeHaptics.click(context)
                             onPlayPauseClick()
                         },
                     contentAlignment = Alignment.Center
@@ -956,7 +1005,7 @@ fun NowPlayingScreen(
                         .size(64.dp)
                         .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                         .vybeSpringClickable(pressedScale = 0.88f, interactionSource = nextInteractionSource) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            VybeHaptics.click(context)
                             coroutineScope.launch {
                                 nextNudgeX.snapTo(5f)
                                 nextNudgeX.animateTo(
@@ -1025,7 +1074,7 @@ fun NowPlayingScreen(
                         .height(46.dp)
                         .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                         .vybeSpringClickable(pressedScale = 0.90f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            VybeHaptics.click(context)
                             onShuffleToggle()
                         },
                     contentAlignment = Alignment.Center
@@ -1074,7 +1123,7 @@ fun NowPlayingScreen(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .vybeSpringClickable(pressedScale = 0.90f) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    VybeHaptics.tick(context)
                                     if (isVideoMode) {
                                         onVideoModeToggle(false)
                                     }
@@ -1103,7 +1152,7 @@ fun NowPlayingScreen(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .vybeSpringClickable(pressedScale = 0.90f) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    VybeHaptics.softError(context)
                                     if (viewModel != null) {
                                         viewModel.showBanner("Feature will be available soon")
                                     } else {
@@ -1167,7 +1216,7 @@ fun NowPlayingScreen(
                         .height(46.dp)
                         .nowPlayingGlassButton(hazeState = npHazeState, shape = CircleShape)
                         .vybeSpringClickable(pressedScale = 0.90f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            VybeHaptics.click(context)
                             onRepeatToggle()
                         },
                     contentAlignment = Alignment.Center
@@ -1251,24 +1300,24 @@ fun VybeThickSeekBar(
     onDragging: (Boolean, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     var widthPx by remember { mutableFloatStateOf(1f) }
     var localDragFraction by remember { mutableFloatStateOf(fraction) }
 
-    // Pill thumb: 4.5.dp wide x 34.dp tall, expands slightly on drag
+    // Pill thumb: 4.5.dp wide x 34.dp tall, expands with crisp spring on drag
     val pillWidth by animateFloatAsState(
         targetValue = if (isDragging) 6.5f else 4.5f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "pill_w"
     )
     val pillHeight by animateFloatAsState(
         targetValue = if (isDragging) 38f else 34f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "pill_h"
     )
     val haloAlpha by animateFloatAsState(
-        targetValue = if (isDragging) 0.20f else 0f,
-        animationSpec = tween(durationMillis = 120),
+        targetValue = if (isDragging) 0.22f else 0f,
+        animationSpec = tween(durationMillis = 150),
         label = "halo_alpha"
     )
 
@@ -1277,31 +1326,48 @@ fun VybeThickSeekBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val newFrac = (offset.x / widthPx).coerceIn(0f, 1f)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    VybeHaptics.click(context)
                     localDragFraction = newFrac
                     onSeek(newFrac)
                 }
             }
             .pointerInput(Unit) {
+                var lastNotch = -1
+                var lastTickTimeMs = 0L
                 detectDragGestures(
                     onDragStart = { offset ->
                         val newFrac = (offset.x / widthPx).coerceIn(0f, 1f)
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        lastNotch = (newFrac * 38f).toInt()
+                        lastTickTimeMs = android.os.SystemClock.elapsedRealtime()
+                        VybeHaptics.click(context)
                         localDragFraction = newFrac
                         onDragging(true, newFrac)
                     },
                     onDrag = { change, _ ->
                         change.consume()
                         val newFrac = (change.position.x / widthPx).coerceIn(0f, 1f)
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val currentNotch = (newFrac * 38f).toInt()
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (currentNotch != lastNotch && now - lastTickTimeMs >= 32L) {
+                            lastNotch = currentNotch
+                            lastTickTimeMs = now
+                            if (newFrac <= 0.005f || newFrac >= 0.995f) {
+                                VybeHaptics.click(context)
+                            } else {
+                                VybeHaptics.scrubTick(context)
+                            }
+                        }
                         localDragFraction = newFrac
                         onDragging(true, newFrac)
                     },
                     onDragEnd = {
+                        lastNotch = -1
+                        VybeHaptics.click(context)
                         onDragging(false, localDragFraction)
                         onSeek(localDragFraction)
                     },
                     onDragCancel = {
+                        lastNotch = -1
                         onDragging(false, localDragFraction)
                     }
                 )
@@ -1456,13 +1522,15 @@ private fun NowPlayingSeekBarSection(
                 text = Track.formatDuration(currentDisplayMs),
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = Color.White
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
             )
             Text(
                 text = "-${Track.formatDuration(remainingMs)}",
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.65f)
+                color = Color.White.copy(alpha = 0.65f),
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
             )
         }
     }

@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,6 +35,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -44,6 +48,8 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import com.vybe.music.ui.components.MiniEqualizerBars
+import com.vybe.music.utils.VybeHaptics
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +89,7 @@ fun SearchScreen(
     searchResults: List<Track>,
     isSearching: Boolean,
     currentTrack: Track?,
+    isPlaying: Boolean = true,
     onQueryChanged: (String) -> Unit,
     matchedArtist: ArtistSummary? = null,
     onTrackClick: (Track, List<Track>) -> Unit = { _, _ -> },
@@ -104,15 +111,23 @@ fun SearchScreen(
         }
     }
 
-    val effectiveMatchedArtist = matchedArtist ?: remember(searchQuery) {
-        if (searchQuery.trim().length >= 2) {
-            ArtistRepository.verifiedCatalog.firstOrNull {
-                ArtistRepository.isGenuineArtistMatch(searchQuery, it.name)
+    val effectiveMatchedArtist = remember(matchedArtist, searchQuery, searchResults, isSearching) {
+        val blockedBySongs = ArtistRepository.isSongTitleDominantQuery(searchQuery, searchResults)
+        when {
+            blockedBySongs -> null
+            matchedArtist != null -> matchedArtist
+            isSearching && searchQuery.trim().length >= 3 -> {
+                ArtistRepository.verifiedCatalog.firstOrNull {
+                    ArtistRepository.isGenuineArtistMatch(searchQuery, it.name)
+                }
             }
-        } else null
+            else -> null
+        }
     }
 
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val voiceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -174,6 +189,17 @@ fun SearchScreen(
                 ),
                 cursorBrush = SolidColor(Color.White),
                 singleLine = true,
+                maxLines = 1,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (searchQuery.isNotBlank()) {
+                            addRecent(searchQuery)
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                        }
+                    }
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
@@ -201,7 +227,10 @@ fun SearchScreen(
                                 Text(
                                     text = "Search songs, artists, albums...",
                                     color = Color(0xFF8E8E93),
-                                    fontSize = 15.sp
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             innerTextField()
@@ -254,43 +283,7 @@ fun SearchScreen(
             }
         }
 
-        // ── 1.5 Borderless AMOLED Filter Pills (All, Songs, YouTube, Artists, Albums) ──
-        var selectedFilter by remember { mutableStateOf("All") }
-        if (searchQuery.isNotBlank()) {
-            val filterOptions = listOf("All", "Songs", "YouTube", "Artists", "Albums")
-            androidx.compose.foundation.lazy.LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(
-                    items = filterOptions,
-                    key = { "search_filter_$it" },
-                    contentType = { "filter_chip" }
-                ) { option ->
-                    val isSelected = selectedFilter == option
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isSelected) Color.White else Color(0xFF18181C))
-                            .bouncyClickable(pressedScale = 0.94f) { selectedFilter = option }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = option,
-                            color = if (isSelected) Color.Black else Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
-        }
-
-        // ── 2. Content Area (Empty Query State or Active Search Results) ──
+        // ── 2. Content Area (Empty Query State or Unified Multi-Source Search Results) ──
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -348,11 +341,12 @@ fun SearchScreen(
                         }
                     }
                 } else {
-                    items(recentSearches.distinct(), key = { it }, contentType = { "recent_search" }) { query ->
+                    items(recentSearches.distinctBy { it.lowercase() }, key = { it.lowercase() }, contentType = { "recent_search" }) { query ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    addRecent(query)
                                     onQueryChanged(query)
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -394,19 +388,11 @@ fun SearchScreen(
                     }
                 }
             } else {
-                // ── Active Search Results State ──
-                val displayResults = when (selectedFilter) {
-                    "Songs" -> searchResults.filter { !it.album.startsWith("YouTube") && !it.album.contains("Uploaded by") }
-                        .ifEmpty { searchResults }
-                    "YouTube" -> searchResults.filter { it.id.length == 11 || it.album.startsWith("YouTube") || it.album.contains("Uploaded by") }
-                        .ifEmpty { searchResults }
-                    "Albums" -> searchResults.filter { it.album.isNotBlank() && !it.album.startsWith("YouTube") }
-                        .ifEmpty { searchResults }
-                    else -> searchResults
-                }
+                // ── Active Search Results State (Unified Hybrid List) ──
+                val displayResults = searchResults
 
                 // ── 0. Top Search Artist Spotlight Hero Card (Index 0) ──
-                if (effectiveMatchedArtist != null && (selectedFilter == "All" || selectedFilter == "Artists")) {
+                if (effectiveMatchedArtist != null) {
                     item(key = "search_artist_spotlight_${effectiveMatchedArtist.name}", contentType = "artist_spotlight") {
                         AnimatedVisibility(
                             visible = true,
@@ -557,8 +543,10 @@ fun SearchScreen(
                         SearchResultItem(
                             track = track,
                             isCurrent = currentTrack?.id == track.id,
+                            isPlaying = isPlaying,
                             shape = cardShape,
                             onClick = {
+                                VybeHaptics.click(context)
                                 addRecent(track.title)
                                 onTrackClick(track, searchResults)
                             },
@@ -585,6 +573,7 @@ private fun getSearchTrackCardShape(index: Int, total: Int): Shape = when {
 private fun SearchResultItem(
     track: Track,
     isCurrent: Boolean,
+    isPlaying: Boolean = true,
     shape: Shape,
     onClick: () -> Unit,
     onOptionClick: () -> Unit = {}
@@ -594,7 +583,7 @@ private fun SearchResultItem(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(shape)
-            .background(Color(0xFF141414))
+            .background(if (isCurrent) Color(0xFF1C1C1C) else Color(0xFF141414))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -613,14 +602,21 @@ private fun SearchResultItem(
             Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isCurrent) Color(track.defaultDominantColorHex) else Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = track.title,
+                        fontSize = 15.sp,
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isCurrent) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        MiniEqualizerBars(isPlaying = isPlaying, modifier = Modifier.size(14.dp))
+                    }
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = com.vybe.music.data.TrackMetadataIndex.formatSubtitle(track.artist, track.album),

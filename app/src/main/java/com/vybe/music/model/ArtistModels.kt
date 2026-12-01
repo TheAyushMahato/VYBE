@@ -71,5 +71,8 @@ data class CuratedArtist(
     val imageUrl: String,
     val languages: List<String> = emptyList(),
     val genres: List<String> = emptyList(),
-    val id: String = name.lowercase().replace(Regex("[^a-z0-9]"), "_")
+    val id: String = name.lowercase().replace(Regex("[^a-z0-9]"), "_"),
+    val nbFan: Int = 0,
+    val nbAlbum: Int = 0,
+    val isVerifiedSource: Boolean = false
 )

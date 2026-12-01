@@ -95,9 +95,43 @@ class LocalMusicStorage(
     }
 
     fun switchUser(newUserId: String) {
+        val previousUserId = this.userId
         this.userId = newUserId
         UserSessionManager.migrateLegacyPrefsIfNeeded(context, newUserId)
         cleanGhostScrobblesIfNeeded()
+        if (previousUserId != newUserId) {
+            clearHomeRecommendationCaches()
+        }
+    }
+
+    fun clearHomeRecommendationCaches() {
+        prefs.edit()
+            .remove("smart_taste_profile_v1")
+            .remove("smart_taste_profile_v2")
+            .remove("home_smart_recs_v1")
+            .remove("home_smart_recs_v2")
+            .remove("home_smart_recs_v3")
+            .remove("quick_picks_cache_v2")
+            .remove("quick_picks_cache_v2_ts")
+            .remove("quick_picks_cache_v3")
+            .remove("quick_picks_cache_v3_ts")
+            .remove("fresh_finds_cache_v2")
+            .remove("fresh_finds_cache_v2_ts")
+            .remove("fresh_finds_cache_v3")
+            .remove("fresh_finds_cache_v3_ts")
+            .remove("cached_spotlight_artists")
+            .remove("cached_spotlight_artists_ts")
+            .remove("spotlight_artists_timestamp")
+            .remove("spotlight_last_artist_name")
+            .remove("spotlight_last_artist_summary_json")
+            .remove("spotlight_updated_at_ms")
+            .remove("spotlight_recent_history")
+            .remove("vybe_flow_poster_url")
+            .remove("vybe_flow_poster_track_id")
+            .remove("vybe_flow_poster_language_mode")
+            .remove("vybe_flow_poster_timestamp_ms")
+            .remove("vybe_flow_recent_poster_ids")
+            .apply()
     }
 
     private val prefs: SharedPreferences
@@ -300,16 +334,83 @@ class LocalMusicStorage(
         prefs.edit().putString("track_genre_cache_v1", gson.toJson(trimmed)).apply()
     }
 
-    fun getSmartTasteProfileJson(): String? = prefs.getString("smart_taste_profile_v1", null)
+    fun getSmartTasteProfileJson(): String? = prefs.getString("smart_taste_profile_v2", null)
 
     fun saveSmartTasteProfileJson(json: String) {
-        prefs.edit().putString("smart_taste_profile_v1", json).apply()
+        prefs.edit()
+            .remove("smart_taste_profile_v1")
+            .putString("smart_taste_profile_v2", json)
+            .apply()
     }
 
-    fun getCachedHomeSmartRecsJson(): String? = prefs.getString("home_smart_recs_v1", null)
+    fun getCachedHomeSmartRecsJson(): String? = prefs.getString("home_smart_recs_v3", null)
 
     fun saveCachedHomeSmartRecsJson(json: String) {
-        prefs.edit().putString("home_smart_recs_v1", json).apply()
+        prefs.edit()
+            .remove("home_smart_recs_v1")
+            .remove("home_smart_recs_v2")
+            .putString("home_smart_recs_v3", json)
+            .apply()
+    }
+
+    fun getCachedQuickPicksV2(): List<Track>? {
+        val ts = prefs.getLong("quick_picks_cache_v3_ts", 0L)
+        if (System.currentTimeMillis() - ts > 4L * 3600L * 1000L) return null
+        val json = prefs.getString("quick_picks_cache_v3", null) ?: return null
+        return try {
+            val type = object : TypeToken<List<Track>>() {}.type
+            gson.fromJson<List<Track>>(json, type)?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveCachedQuickPicksV2(tracks: List<Track>) {
+        if (tracks.isEmpty()) {
+            prefs.edit()
+                .remove("quick_picks_cache_v2")
+                .remove("quick_picks_cache_v2_ts")
+                .remove("quick_picks_cache_v3")
+                .remove("quick_picks_cache_v3_ts")
+                .apply()
+            return
+        }
+        prefs.edit()
+            .remove("quick_picks_cache_v2")
+            .remove("quick_picks_cache_v2_ts")
+            .putString("quick_picks_cache_v3", gson.toJson(tracks))
+            .putLong("quick_picks_cache_v3_ts", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getCachedFreshFindsV2(): List<Track>? {
+        val ts = prefs.getLong("fresh_finds_cache_v3_ts", 0L)
+        if (System.currentTimeMillis() - ts > 4L * 3600L * 1000L) return null
+        val json = prefs.getString("fresh_finds_cache_v3", null) ?: return null
+        return try {
+            val type = object : TypeToken<List<Track>>() {}.type
+            gson.fromJson<List<Track>>(json, type)?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveCachedFreshFindsV2(tracks: List<Track>) {
+        if (tracks.isEmpty()) {
+            prefs.edit()
+                .remove("fresh_finds_cache_v2")
+                .remove("fresh_finds_cache_v2_ts")
+                .remove("fresh_finds_cache_v3")
+                .remove("fresh_finds_cache_v3_ts")
+                .apply()
+            return
+        }
+        prefs.edit()
+            .remove("fresh_finds_cache_v2")
+            .remove("fresh_finds_cache_v2_ts")
+            .putString("fresh_finds_cache_v3", gson.toJson(tracks))
+            .putLong("fresh_finds_cache_v3_ts", System.currentTimeMillis())
+            .apply()
     }
 
     // ── Synced Playlists ──
@@ -439,6 +540,46 @@ class LocalMusicStorage(
     }
 
     @Synchronized
+    fun removeTrackFromHistory(track: Track): PlaybackStats {
+        val current = getPlaybackStats()
+        val targetNorm = PlaybackStats.normalizedKey(track)
+        val legacyKey = "${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}"
+
+        val remainingRecent = (current.recentTracks ?: emptyList()).filterNot {
+            it.id == track.id || PlaybackStats.normalizedKey(it) == targetNorm
+        }
+        val updatedPlayCounts = (current.trackPlayCounts ?: emptyMap()).toMutableMap().apply {
+            remove(track.id)
+            remove(targetNorm)
+            remove(legacyKey)
+        }
+        val updatedLastPlayed = (current.trackLastPlayed ?: emptyMap()).toMutableMap().apply {
+            remove(track.id)
+            remove(targetNorm)
+            remove(legacyKey)
+        }
+
+        val cleanTrackIds = remainingRecent.map { it.id }.toSet()
+        val cleanArtists = remainingRecent.mapNotNull { PlaybackStats.cleanArtist(it.artist) }.toSet()
+        val cleanAlbums = remainingRecent.mapNotNull { PlaybackStats.cleanAlbum(it.album, it.title) }.toSet()
+        val totalScrobbles = remainingRecent.sumOf {
+            updatedPlayCounts[it.id] ?: updatedPlayCounts[PlaybackStats.normalizedKey(it)] ?: it.playCount.coerceAtLeast(1)
+        }
+
+        val updated = current.copy(
+            totalScrobbles = totalScrobbles,
+            uniqueTrackIds = cleanTrackIds,
+            uniqueArtists = cleanArtists,
+            uniqueAlbums = cleanAlbums,
+            recentTracks = remainingRecent,
+            trackPlayCounts = updatedPlayCounts,
+            trackLastPlayed = updatedLastPlayed
+        )
+        savePlaybackStats(updated)
+        return updated
+    }
+
+    @Synchronized
     fun resetListeningStatistics(): PlaybackStats {
         val empty = PlaybackStats()
         savePlaybackStats(empty)
@@ -446,34 +587,40 @@ class LocalMusicStorage(
     }
 
     /**
-     * One-time startup migration to clean up inflated / ghost scrobbles and sync
+     * One-time startup migration to clean up inflated / ghost / unplayed scrobbles and sync
      * uniqueTrackIds, uniqueArtists, uniqueAlbums, and totalScrobbles with actual deduplicated recent tracks.
      */
     private fun cleanGhostScrobblesIfNeeded() {
-        if (prefs.getBoolean("stats_cleaned_v4", false)) return
+        if (prefs.getBoolean("stats_cleaned_v5", false)) return
         try {
             val current = getPlaybackStats()
             val existingRecent = current.recentTracks ?: emptyList()
             if (existingRecent.isEmpty() && current.totalScrobbles == 0) {
-                prefs.edit().putBoolean("stats_cleaned_v4", true).apply()
+                prefs.edit().putBoolean("stats_cleaned_v4", true).putBoolean("stats_cleaned_v5", true).apply()
                 return
             }
 
-            // Deduplicate tracks by normalized key
+            // Deduplicate tracks by normalized key and scrub known placeholder/unplayed artifacts
             val seenKeys = mutableSetOf<String>()
             val cleanedRecent = mutableListOf<Track>()
             val playCounts = (current.trackPlayCounts ?: emptyMap()).toMutableMap()
             val lastPlayed = (current.trackLastPlayed ?: emptyMap()).toMutableMap()
 
             for (track in existingRecent) {
+                val trimmedTitle = track.title.trim()
+                if (trimmedTitle.isBlank() || trimmedTitle.equals("I'm old but I ain't dead", ignoreCase = true)) {
+                    continue
+                }
                 val key = PlaybackStats.normalizedKey(track)
-                val legacyKey = "${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}"
+                val legacyKey = "${trimmedTitle.lowercase()}_${track.artist.trim().lowercase()}"
+                val recordedCount = playCounts[track.id]
+                    ?: playCounts[key]
+                    ?: playCounts[legacyKey]
+                    ?: track.playCount
+                if (recordedCount <= 0) continue
+
                 if (seenKeys.add(key)) {
-                    val count = playCounts[track.id]
-                        ?: playCounts[key]
-                        ?: playCounts[legacyKey]
-                        ?: track.playCount.coerceAtLeast(1)
-                    val safeCount = count.coerceIn(1, 150)
+                    val safeCount = recordedCount.coerceIn(1, 150)
                     playCounts[track.id] = safeCount
                     playCounts[key] = safeCount
                     val ts = track.lastPlayedTimestamp.takeIf { it > 0L }
@@ -501,7 +648,7 @@ class LocalMusicStorage(
                 trackLastPlayed = lastPlayed
             )
             savePlaybackStats(cleanedStats)
-            prefs.edit().putBoolean("stats_cleaned_v4", true).apply()
+            prefs.edit().putBoolean("stats_cleaned_v4", true).putBoolean("stats_cleaned_v5", true).apply()
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -544,7 +691,26 @@ class LocalMusicStorage(
         val json = prefs.getString("recent_searches", null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<String>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
+            val raw: List<String> = gson.fromJson(json, type) ?: emptyList()
+            val deduped = raw.map { it.trim() }
+                .filter { it.length >= 2 }
+                .distinctBy { it.lowercase() }
+
+            if (!prefs.getBoolean("cleaned_partial_recent_searches_v1", false)) {
+                val cleaned = deduped.filterNot { candidate ->
+                    deduped.any { other ->
+                        other.length > candidate.length &&
+                            other.startsWith(candidate, ignoreCase = true)
+                    }
+                }
+                prefs.edit()
+                    .putString("recent_searches", gson.toJson(cleaned))
+                    .putBoolean("cleaned_partial_recent_searches_v1", true)
+                    .apply()
+                cleaned
+            } else {
+                deduped
+            }
         } catch (e: Exception) {
             emptyList()
         }
@@ -553,8 +719,11 @@ class LocalMusicStorage(
     fun addRecentSearch(query: String) {
         val trimmed = query.trim()
         if (trimmed.isBlank() || trimmed.length < 2) return
-        val current = getRecentSearches().filter { !it.equals(trimmed, ignoreCase = true) }
-        val updated = (listOf(trimmed) + current).take(20)
+        val current = getRecentSearches()
+            .filter { !it.equals(trimmed, ignoreCase = true) }
+        val updated = (listOf(trimmed) + current)
+            .distinctBy { it.lowercase() }
+            .take(20)
         prefs.edit().putString("recent_searches", gson.toJson(updated)).apply()
     }
 
@@ -606,8 +775,12 @@ class LocalMusicStorage(
         return try {
             val type = object : TypeToken<List<ArtistSummary>>() {}.type
             val list = gson.fromJson<List<ArtistSummary>>(json, type)
-            if (!list.isNullOrEmpty() && list.size >= 5 && list.all { ArtistRepository.isValidArtistImageUrl(it.imageUrl) }) {
-                list
+            val clean = list?.filter {
+                ArtistRepository.isValidArtistImageUrl(it.imageUrl) &&
+                    TasteProfileManager.isAllowedSpotlightScript(it.name)
+            }
+            if (!clean.isNullOrEmpty() && clean.size >= 5) {
+                clean
             } else {
                 null
             }
@@ -623,6 +796,95 @@ class LocalMusicStorage(
             .putString("cached_spotlight_artists", json)
             .putLong("spotlight_artists_timestamp", System.currentTimeMillis())
             .apply()
+    }
+
+    data class LockedSpotlightState(
+        val summary: ArtistSummary? = null,
+        val lastArtistName: String = "",
+        val updatedAtMs: Long = 0L,
+        val recentHistory: List<String> = emptyList()
+    )
+
+    fun getLockedSpotlightState(): LockedSpotlightState {
+        val lastArtist = prefs.getString("spotlight_last_artist_name", "")?.trim().orEmpty()
+        val updatedAt = prefs.getLong("spotlight_updated_at_ms", 0L)
+        val json = prefs.getString("spotlight_last_artist_summary_json", null)
+        val summary = try {
+            if (!json.isNullOrBlank()) gson.fromJson(json, ArtistSummary::class.java) else null
+        } catch (_: Exception) {
+            null
+        }
+        val history = prefs.getString("spotlight_recent_history", "")
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+        return LockedSpotlightState(
+            summary = summary,
+            lastArtistName = lastArtist,
+            updatedAtMs = updatedAt,
+            recentHistory = history
+        )
+    }
+
+    fun saveLockedSpotlightArtist(summary: ArtistSummary) {
+        val prevHistory = prefs.getString("spotlight_recent_history", "")
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+        val lowerName = summary.name.trim().lowercase()
+        val nextHistory = (listOf(lowerName) + prevHistory.filterNot { it == lowerName })
+            .take(5)
+            .joinToString("|")
+        prefs.edit()
+            .putString("spotlight_last_artist_name", summary.name)
+            .putString("spotlight_last_artist_summary_json", gson.toJson(summary))
+            .putLong("spotlight_updated_at_ms", System.currentTimeMillis())
+            .putString("spotlight_recent_history", nextHistory)
+            .apply()
+    }
+
+    data class LockedVybeFlowPoster(
+        val url: String,
+        val trackId: String,
+        val languageMode: String,
+        val timestampMs: Long
+    )
+
+    fun getLockedVybeFlowPoster(): LockedVybeFlowPoster? {
+        val url = prefs.getString("vybe_flow_poster_url", null)?.trim().orEmpty()
+        if (url.isBlank()) return null
+        val trackId = prefs.getString("vybe_flow_poster_track_id", "")?.trim().orEmpty()
+        val mode = prefs.getString("vybe_flow_poster_language_mode", "")?.trim().orEmpty()
+        val ts = prefs.getLong("vybe_flow_poster_timestamp_ms", 0L)
+        return LockedVybeFlowPoster(url = url, trackId = trackId, languageMode = mode, timestampMs = ts)
+    }
+
+    fun saveLockedVybeFlowPoster(
+        url: String,
+        trackId: String,
+        languageMode: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val recent = getRecentVybeFlowPosterIds()
+        val key = trackId.ifBlank { url }
+        val updatedRecent = (listOf(key) + recent.filterNot { it == key }).take(6).joinToString("|")
+        prefs.edit()
+            .putString("vybe_flow_poster_url", url)
+            .putString("vybe_flow_poster_track_id", trackId)
+            .putString("vybe_flow_poster_language_mode", languageMode)
+            .putLong("vybe_flow_poster_timestamp_ms", timestampMs)
+            .putString("vybe_flow_recent_poster_ids", updatedRecent)
+            .apply()
+    }
+
+    fun getRecentVybeFlowPosterIds(): List<String> {
+        return prefs.getString("vybe_flow_recent_poster_ids", "")
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
     }
 
     // ── Personalized Onboarding Taste Preferences ──
@@ -712,58 +974,73 @@ class LocalMusicStorage(
             .apply()
     }
 
-    // ── Local Taste Engine: computes user preferences from history, likes, and searches ──
+    // ── Local Taste Engine: computes user preferences from ALL 4 real user signals ──
     fun getUserTasteProfile(): UserTasteProfile {
         val stats = getPlaybackStats()
+        val liked = getLikedTracks()
+        val followed = getFollowedArtists()
+        val playlists = getCustomPlaylists()
+        val playlistTracks = playlists.flatMap { it.tracks }
         val favorites = getFavoriteTrackIds()
         val recentSearches = getRecentSearches()
         val selectedLanguages = getSelectedLanguages()
         val selectedGenres = getSelectedGenres()
         val selectedArtists = getSelectedArtists()
 
-        // 1. Compute top artists ranked by play count + recent presence + likes + onboarding choices
-        val artistScores = mutableMapOf<String, Int>()
-        // Give chosen onboarding artists strong base priority
+        // 1. Compute top artists dynamically from Listening History / Scrobbles, Likes, Follows, Playlists
+        val artistScores = LinkedHashMap<String, Float>()
+        val canonicalNames = LinkedHashMap<String, String>()
+        fun addArtistScore(raw: String, delta: Float) {
+            val primary = com.vybe.music.utils.TrackUtils.extractPrimaryArtist(raw).trim()
+            if (primary.isBlank() ||
+                primary.equals("Unknown", ignoreCase = true) ||
+                primary.equals("Unknown Artist", ignoreCase = true) ||
+                primary.equals("YouTube", ignoreCase = true)
+            ) return
+            val key = primary.lowercase()
+            canonicalNames.putIfAbsent(key, primary)
+            artistScores[key] = (artistScores[key] ?: 0f) + delta
+        }
+
+        val seenHistory = HashSet<String>()
+        stats.recentTracks.forEachIndexed { idx, track ->
+            val normKey = PlaybackStats.normalizedKey(track)
+            if (seenHistory.add(normKey)) {
+                val plays = stats.getPlayCount(track).coerceAtLeast(1)
+                val recencyBoost = if (idx < 10) 2.5f else 0.75f
+                val favBonus = if (favorites.contains(track.id)) 2.0f else 0f
+                addArtistScore(track.artist, plays * 3.0f + recencyBoost + favBonus)
+            }
+        }
+        liked.forEach { addArtistScore(it.artist, 4.0f) }
+        followed.forEach { addArtistScore(it.name, 8.0f) }
+        playlistTracks.forEach { addArtistScore(it.artist, 2.0f) }
+
+        val hasRealActivity = artistScores.isNotEmpty()
         for (artist in selectedArtists) {
-            val primary = artist.split(",", "&", "feat.", "ft.", "x", "/").firstOrNull()?.trim() ?: artist
-            if (primary.isNotBlank()) {
-                artistScores[primary] = 12
-            }
-        }
-        for ((trackId, count) in stats.trackPlayCounts) {
-            val track = stats.recentTracks.find { it.id == trackId }
-            val artist = track?.artist ?: ""
-            if (artist.isNotBlank()) {
-                val primary = artist.split(",", "&", "feat.", "ft.", "x", "/").firstOrNull()?.trim() ?: artist
-                artistScores[primary] = (artistScores[primary] ?: 0) + count * 2
-            }
-        }
-        for (track in stats.recentTracks) {
-            val primary = track.artist.split(",", "&", "feat.", "ft.", "x", "/").firstOrNull()?.trim() ?: track.artist
-            if (primary.isNotBlank()) {
-                val bonus = if (favorites.contains(track.id)) 4 else 1
-                artistScores[primary] = (artistScores[primary] ?: 0) + bonus
-            }
+            addArtistScore(artist, if (hasRealActivity) 1.5f else 4.0f)
         }
 
         val topArtists = artistScores.entries
             .sortedByDescending { it.value }
-            .map { it.key }
+            .mapNotNull { canonicalNames[it.key] }
             .filter { it.isNotBlank() }
             .take(6)
-            .ifEmpty { selectedArtists.toList() }
 
-        // 2. Infer top genres / languages
-        val allArtistsAndTitles = (stats.recentTracks.map { "${it.artist} ${it.title} ${it.album}" } + recentSearches)
-            .joinToString(" ")
-            .lowercase()
+        // 2. Infer top genres / languages from ALL user tracks + searches
+        val allSignalTracks = stats.recentTracks + liked + playlistTracks
+        val allArtistsAndTitles = (
+            allSignalTracks.map { "${it.artist} ${it.title} ${it.album}" } +
+                followed.map { it.name } +
+                recentSearches
+            ).joinToString(" ").lowercase()
 
         val detectedGenres = mutableListOf<String>()
         detectedGenres.addAll(selectedGenres)
 
-        val punjabiKeywords = listOf("punjabi", "dosanjh", "aujla", "dhillon", "sidhu", "moose", "shubh", "karan", "diljit")
-        val hindiKeywords = listOf("arijit", "pritam", "shreya", "kumar", "atif", "badshah", "honey", "neha", "jubin", "armaan", "bollywood", "hindi")
-        val englishKeywords = listOf("weeknd", "swift", "lipa", "sheeran", "bieber", "drake", "billie", "sabrina", "travis", "post malone", "pop", "hip hop")
+        val punjabiKeywords = listOf("punjabi", "dosanjh", "aujla", "dhillon", "sidhu", "moose", "shubh", "karan", "diljit", "talwiinder", "arjan")
+        val hindiKeywords = listOf("arijit", "pritam", "shreya", "kumar", "atif", "badshah", "honey", "neha", "jubin", "armaan", "bollywood", "hindi", "kk", "darshan")
+        val englishKeywords = listOf("weeknd", "swift", "lipa", "sheeran", "bieber", "drake", "billie", "sabrina", "travis", "post malone", "pop", "hip hop", "arctic monkeys", "neighbourhood")
         val southKeywords = listOf("anirudh", "sid sriram", "ar rahman", "thaman", "devi sri", "tamil", "telugu")
 
         if (punjabiKeywords.any { allArtistsAndTitles.contains(it) } && !detectedGenres.contains("Punjabi Hits")) detectedGenres.add("Punjabi Hits")
@@ -772,15 +1049,13 @@ class LocalMusicStorage(
         if (southKeywords.any { allArtistsAndTitles.contains(it) } && !detectedGenres.contains("South Hits")) detectedGenres.add("South Hits")
 
         val seedQueries = mutableListOf<String>()
-        // Prioritize chosen artists
         topArtists.forEach { seedQueries.add("$it Top Songs") }
-        // Prioritize chosen genres & languages
         selectedGenres.forEach { seedQueries.add("$it Hits") }
         selectedLanguages.forEach { seedQueries.add("$it Songs") }
         detectedGenres.forEach { seedQueries.add(it) }
 
         val finalSeeds = seedQueries.distinct().take(10).ifEmpty {
-            listOf("Trending Songs", "Top Hits India", "Global Top 50")
+            listOf("Trending Hits", "Popular Music")
         }
 
         return UserTasteProfile(

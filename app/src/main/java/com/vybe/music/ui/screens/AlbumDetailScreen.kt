@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shuffle
+import com.vybe.music.ui.components.MiniEqualizerBars
+import com.vybe.music.utils.VybeHaptics
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -320,6 +322,7 @@ fun AlbumDetailScreen(
                                     .background(Color(0xFFDCDCDC))
                                     .bouncyClickable {
                                         if (tracks.isNotEmpty()) {
+                                            VybeHaptics.click(context)
                                             if (isCurrentAlbumPlaying) {
                                                 onTrackClick(currentTrack ?: tracks.first(), tracks)
                                             } else {
@@ -390,7 +393,7 @@ fun AlbumDetailScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 2.dp)
                             .clip(cardShape)
-                            .background(Color(0xFF141414))
+                            .background(if (isCurrent) Color(0xFF1C1C1C) else Color(0xFF141414))
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -398,6 +401,7 @@ fun AlbumDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .bouncyClickable(pressedScale = 0.98f) {
+                                    VybeHaptics.click(context)
                                     onTrackClick(track, tracks)
                                 },
                             verticalAlignment = Alignment.CenterVertically
@@ -423,7 +427,7 @@ fun AlbumDetailScreen(
                                 } else {
                                     Text(
                                         text = "${index + 1}",
-                                        color = if (isCurrent) Color(0xFF5CCBDE) else Color(0xFF888888),
+                                        color = if (isCurrent) Color.White else Color(0xFF888888),
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -436,14 +440,21 @@ fun AlbumDetailScreen(
                             Column(
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(
-                                    text = track.title,
-                                    color = if (isCurrent) Color(0xFF5CCBDE) else Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = track.title,
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isCurrent) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        MiniEqualizerBars(isPlaying = isPlaying, modifier = Modifier.size(14.dp))
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "${track.artist} • $formatDuration",
@@ -624,7 +635,8 @@ private fun AlbumHeaderOptionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0E0E10),
+        containerColor = Color(0xFF0E0E0E),
+        tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.70f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {

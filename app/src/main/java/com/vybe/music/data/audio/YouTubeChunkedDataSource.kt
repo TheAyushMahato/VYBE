@@ -180,9 +180,18 @@ class YouTubeChunkedDataSource(
 
         val itagMatch = Regex("[&?]itag=(\\d+)").find(uriString)
         val itag = itagMatch?.groupValues?.get(1)?.toIntOrNull() ?: 140
-        val trackId = currentDataSpec?.key?.substringBefore("_itag_") ?: ""
-        val clientName = if (trackId.isNotBlank()) YouTubeAudioExtractor.getClientNameForTrack(trackId) else YouTubeAudioExtractor.getClientNameForUrl(uriString)
-        val userAgent = if (trackId.isNotBlank()) YouTubeAudioExtractor.getUserAgentForTrack(trackId) else YouTubeAudioExtractor.getUserAgentForUrl(uriString)
+        val trackId = YouTubeAudioExtractor.getTrackIdForCacheKey(currentDataSpec?.key)
+            .ifBlank { currentDataSpec?.key?.substringBefore("_itag_") ?: "" }
+        val clientName = if (trackId.isNotBlank()) {
+            YouTubeAudioExtractor.getClientNameForTrack(trackId)
+        } else {
+            YouTubeAudioExtractor.getClientNameForUrl(uriString)
+        }
+        val userAgent = if (trackId.isNotBlank()) {
+            YouTubeAudioExtractor.getUserAgentForTrack(trackId)
+        } else {
+            YouTubeAudioExtractor.getUserAgentForUrl(uriString)
+        }
 
         Log.i("VybePlayback", "Playing ${if (trackId.isNotBlank()) trackId else originalUri.path} via client=$clientName itag=$itag start=$start len=$chunkLen")
 

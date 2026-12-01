@@ -3,8 +3,11 @@ package com.vybe.music.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import com.vybe.music.utils.TrackUtils
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.vybe.music.utils.VybeHaptics
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -114,6 +117,7 @@ fun MainScreen(
     val trendingTracks by viewModel.trendingTracks.collectAsState()
     val top5DailyTracks by viewModel.top5DailyTracks.collectAsState()
     val spotlightArtists by viewModel.spotlightArtists.collectAsState()
+    val vybeFlowPosterUrl by viewModel.vybeFlowPosterUrl.collectAsState()
     val quickPicks by viewModel.quickPicks.collectAsState()
     val freshFinds by viewModel.freshFinds.collectAsState()
     val dynamicColor by viewModel.dynamicColor.collectAsState()
@@ -130,7 +134,7 @@ fun MainScreen(
     val isSearchingAlternates by viewModel.isSearchingAlternates.collectAsState()
     val mediaController by viewModel.mediaControllerState.collectAsState()
     val selectedArtist by viewModel.selectedArtist.collectAsState()
-    val userSelectedArtists by viewModel.selectedArtists.collectAsState()
+    val userSelectedArtists by viewModel.personalizedTopArtists.collectAsState()
     val artistTracks by viewModel.artistSpotlightTracks.collectAsState()
     val isArtistLoading by viewModel.isArtistLoading.collectAsState()
     val isHomeLoading by viewModel.isHomeLoading.collectAsState()
@@ -349,35 +353,188 @@ fun MainScreen(
                     clip = p > 0.01f
                 }
         ) {
+            val saveableStateHolder = rememberSaveableStateHolder()
+            var renderedAlbumDetail by remember { mutableStateOf(currentAlbumDetail) }
+            if (currentAlbumDetail != null) renderedAlbumDetail = currentAlbumDetail
+            var renderedArtistName by remember { mutableStateOf(selectedArtistDetail) }
+            if (selectedArtistDetail != null) renderedArtistName = selectedArtistDetail
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .nestedScroll(nestedScrollConnection)
                     .haze(state = hazeState)
             ) {
-                if (currentAlbumDetail != null) {
-                    AlbumDetailScreen(
-                        albumDetail = currentAlbumDetail,
-                        isLoading = isAlbumLoading,
-                        currentTrack = currentTrack,
-                        isPlaying = isPlaying,
-                        isShuffleEnabled = isShuffleEnabled,
-                        onBackClick = { viewModel.closeAlbum() },
-                        onPlayAllClick = { tracks, shuffle ->
-                            if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
-                        },
-                        onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                        onArtistClick = { nextArtist ->
-                            viewModel.closeAlbum()
-                            openArtistDetail(nextArtist, false)
-                        },
-                        onTrackOptionClick = { trackForOptions = it },
-                        onAddToQueue = { tracks -> viewModel.addTracksToQueue(tracks) },
-                        contentPadding = PaddingValues(bottom = bottomContentPadding),
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (selectedArtistDetail != null) {
-                    val activeArtistName = selectedArtistDetail ?: ""
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180)))
+                            .togetherWith(fadeOut(tween(110)))
+                    },
+                    label = "main_tab_transition"
+                ) { tab ->
+                    saveableStateHolder.SaveableStateProvider(tab.name) {
+                        when (tab) {
+                            NavTab.HOME -> {
+                                HomeScreen(
+                                    currentTrack = currentTrack,
+                                    isPlaying = isPlaying,
+                                    trendingTracks = trendingTracks,
+                                    top5DailyTracks = top5DailyTracks,
+                                    spotlightArtists = spotlightArtists,
+                                    vybeFlowPosterUrl = vybeFlowPosterUrl,
+                                    quickPicks = quickPicks,
+                                    freshFinds = freshFinds,
+                                    albumsForYou = albumsForYou,
+                                    selectedArtist = selectedArtist,
+                                    userSelectedArtists = userSelectedArtists.toSet(),
+                                    userGenres = selectedGenres.toList(),
+                                    favoriteTrackIds = favoriteTrackIds,
+                                    likedTracks = likedTracks,
+                                    artistTracks = artistTracks,
+                                    isArtistLoading = isArtistLoading,
+                                    isHomeLoading = isHomeLoading,
+                                    onArtistSelect = { viewModel.selectArtist(it) },
+                                    onSearchArtist = { viewModel.searchArtist(it) },
+                                    onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
+                                    onProfileClick = { viewModel.openSettings() },
+                                    onRefreshClick = { viewModel.refreshRecommendations() },
+                                    isRefreshingHome = isRefreshingHome,
+                                    onRefreshHome = { viewModel.refreshHomeFeed() },
+                                    heroRefreshKey = heroRefreshKey,
+                                    onTrackClick = { track, list -> viewModel.playTrack(track, list) },
+                                    onTrackOptionClick = { trackForOptions = it },
+                                    followedArtists = followedArtists,
+                                    followedArtistsTracks = followedArtistsTracks,
+                                    homeSmartRecommendation = homeSmartRecommendation,
+                                    onVibeGenreSelect = { genre -> viewModel.selectHomeVibeGenre(genre) },
+                                    onPlayTracks = { tracks, shuffle ->
+                                        if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                                    },
+                                    onOpenArtistDetail = openArtistDetail,
+                                    onAlbumClick = { browseId, title, artist, art, yr ->
+                                        viewModel.openAlbum(browseId, title, artist, art, yr)
+                                    },
+                                    recentTracks = playbackStats.recentTracks,
+                                    onPlayVybeFlow = { viewModel.startPersonalizedMix() },
+                                    userPhotoUrl = userPhotoUrl,
+                                    hazeState = hazeState,
+                                    contentPadding = PaddingValues(bottom = bottomContentPadding)
+                                )
+                            }
+                            NavTab.STATS -> {
+                                StatsScreen(
+                                    stats = playbackStats,
+                                    currentTrack = currentTrack,
+                                    isPlaying = isPlaying,
+                                    userName = displayName,
+                                    userPhotoUrl = userPhotoUrl,
+                                    isRefreshingStats = false,
+                                    onRefreshStats = { viewModel.refreshPlaybackStats() },
+                                    onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
+                                    onProfileClick = { viewModel.openSettings() },
+                                    onTrackClick = { track, list -> viewModel.playTrack(track, list) },
+                                    onOpenArtistDetail = { name -> openArtistDetail(name, false) },
+                                    contentPadding = PaddingValues(bottom = bottomContentPadding)
+                                )
+                            }
+                            NavTab.PLAYLISTS -> {
+                                LibraryScreen(
+                                    favoriteCount = likedTracks.size,
+                                    favoriteTrackIds = favoriteTrackIds,
+                                    likedTracks = likedTracks,
+                                    customPlaylists = customPlaylists,
+                                    downloadedTracks = downloadedTracks,
+                                    localTracks = localTracks,
+                                    syncedPlaylistSession = syncedPlaylistSession,
+                                    onSyncPlaylists = { a, b -> viewModel.syncPlaylists(a, b) },
+                                    onUnsyncPlaylists = { viewModel.unsyncPlaylists() },
+                                    onScanLocalAudio = { viewModel.scanLocalAudio() },
+                                    isRefreshingLibrary = isScanningLocalAudio,
+                                    onRefreshLibrary = { viewModel.scanLocalAudio() },
+                                    isPlaying = isPlaying,
+                                    currentTrack = currentTrack,
+                                    onCreatePlaylist = { viewModel.createPlaylist(it) },
+                                    onDeleteDownloadedTrack = { viewModel.deleteDownloadedTrack(it) },
+                                    onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                                    onUpdatePlaylistTracks = { id, tracks -> viewModel.updatePlaylistTracks(id, tracks) },
+                                    onUpdateLikedTracks = { viewModel.updateLikedTracks(it) },
+                                    onDownloadAllTracks = { viewModel.downloadAllTracks(it) },
+                                    downloadedTrackIds = downloadedTrackIds,
+                                    downloadingTrackIds = downloadingTrackIds,
+                                    queuedTrackIds = queuedTrackIds,
+                                    failedTrackIds = failedTrackIds,
+                                    activePlaylistDownloads = activePlaylistDownloads,
+                                    onCancelPlaylistDownloads = { id, tracks -> viewModel.cancelPlaylistDownloads(id, tracks) },
+                                    onDeleteDownloadedPlaylist = { viewModel.deleteDownloadedPlaylist(it) },
+                                    onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
+                                    onProfileClick = { viewModel.openSettings() },
+                                    onTrackClick = { track, list -> viewModel.playTrack(track, list) },
+                                    onPlayTracks = { tracks, shuffle ->
+                                        if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                                    },
+                                    onRemoveTrackFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
+                                    onRestoreTrackToPlaylist = { plId, tr, idx -> viewModel.restoreTrackToPlaylist(plId, tr, idx) },
+                                    onOpenArtistDetail = { name -> openArtistDetail(name, false) },
+                                    isShuffleEnabled = isShuffleEnabled,
+                                    onDetailStateChanged = { isLibraryDetailOpen = it },
+                                    userPhotoUrl = userPhotoUrl,
+                                    hazeState = hazeState,
+                                    contentPadding = PaddingValues(bottom = bottomContentPadding)
+                                )
+                            }
+                            NavTab.SEARCH -> {
+                                SearchScreen(
+                                    searchQuery = searchQuery,
+                                    searchResults = searchResults,
+                                    isSearching = isSearching,
+                                    currentTrack = currentTrack,
+                                    isPlaying = isPlaying,
+                                    onQueryChanged = { viewModel.onSearchQueryChanged(it) },
+                                    matchedArtist = searchMatchedArtist,
+                                    onTrackClick = { track, list -> viewModel.playTrack(track, list) },
+                                    onOpenArtistDetail = openArtistDetail,
+                                    onAlbumClick = { browseId, title, artist, art, yr ->
+                                        viewModel.openAlbum(browseId, title, artist, art, yr)
+                                    },
+                                    onBackClick = { viewModel.selectTab(NavTab.HOME) },
+                                    recentSearches = recentSearches,
+                                    onAddRecentSearch = { viewModel.addRecentSearch(it) },
+                                    onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
+                                    onClearRecentSearches = { viewModel.clearRecentSearches() },
+                                    onTrackOptionClick = { trackForOptions = it },
+                                    contentPadding = PaddingValues(bottom = bottomContentPadding),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            NavTab.SETTINGS -> {
+                                SettingsScreen(
+                                    viewModel = viewModel,
+                                    onBackClick = { viewModel.selectTab(NavTab.HOME) },
+                                    onOpenArtistDetail = { name -> openArtistDetail(name, false) },
+                                    onNavigateToLibrary = { viewModel.selectTab(NavTab.PLAYLISTS) },
+                                    contentPadding = PaddingValues(bottom = bottomContentPadding),
+                                    displayName = displayName,
+                                    likedCount = favoriteTrackIds.size,
+                                    playlistsCount = customPlaylists.size,
+                                    historyCount = playbackStats.recentTracks.size,
+                                    streamingQuality = streamingQuality,
+                                    onQualitySelected = { viewModel.setStreamingQuality(it) },
+                                    onUpdateDisplayName = { viewModel.updateDisplayName(it) },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ── GPU-accelerated Artist Detail Overlay ──
+                AnimatedVisibility(
+                    visible = selectedArtistDetail != null && currentAlbumDetail == null,
+                    enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.97f, animationSpec = tween(200)),
+                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.97f, animationSpec = tween(140))
+                ) {
+                    val activeArtistName = renderedArtistName ?: ""
                     val isCurrentArtistFollowed = followedArtists.any {
                         it.name.trim().equals(activeArtistName.trim(), ignoreCase = true)
                     }
@@ -411,152 +568,35 @@ fun MainScreen(
                         contentPadding = PaddingValues(bottom = bottomContentPadding),
                         modifier = Modifier.fillMaxSize()
                     )
-                } else {
-                    when (selectedTab) {
-                        NavTab.HOME -> {
-                            val context = LocalContext.current
-                            HomeScreen(
-                                currentTrack = currentTrack,
-                                isPlaying = isPlaying,
-                                trendingTracks = trendingTracks,
-                                top5DailyTracks = top5DailyTracks,
-                                spotlightArtists = spotlightArtists,
-                                quickPicks = quickPicks,
-                                freshFinds = freshFinds,
-                                albumsForYou = albumsForYou,
-                                selectedArtist = selectedArtist,
-                                userSelectedArtists = userSelectedArtists,
-                                userGenres = selectedGenres.toList(),
-                                favoriteTrackIds = favoriteTrackIds,
-                                likedTracks = likedTracks,
-                                artistTracks = artistTracks,
-                                isArtistLoading = isArtistLoading,
-                                isHomeLoading = isHomeLoading,
-                                onArtistSelect = { viewModel.selectArtist(it) },
-                                onSearchArtist = { viewModel.searchArtist(it) },
-                                onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
-                                onProfileClick = { viewModel.openSettings() },
-                                onRefreshClick = { viewModel.refreshRecommendations() },
-                                isRefreshingHome = isRefreshingHome,
-                                onRefreshHome = { viewModel.refreshHomeFeed() },
-                                heroRefreshKey = heroRefreshKey,
-                                onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                                onTrackOptionClick = { trackForOptions = it },
-                                followedArtists = followedArtists,
-                                followedArtistsTracks = followedArtistsTracks,
-                                homeSmartRecommendation = homeSmartRecommendation,
-                                onVibeGenreSelect = { genre -> viewModel.selectHomeVibeGenre(genre) },
-                                onPlayTracks = { tracks, shuffle ->
-                                    if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
-                                },
-                                onOpenArtistDetail = openArtistDetail,
-                                onAlbumClick = { browseId, title, artist, art, yr ->
-                                    viewModel.openAlbum(browseId, title, artist, art, yr)
-                                },
-                                userPhotoUrl = userPhotoUrl,
-                                hazeState = hazeState,
-                                contentPadding = PaddingValues(bottom = bottomContentPadding)
-                            )
-                        }
-                        NavTab.STATS -> {
-                            StatsScreen(
-                                stats = playbackStats,
-                                currentTrack = currentTrack,
-                                isPlaying = isPlaying,
-                                userName = displayName,
-                                userPhotoUrl = userPhotoUrl,
-                                isRefreshingStats = false,
-                                onRefreshStats = { viewModel.refreshPlaybackStats() },
-                                onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
-                                onProfileClick = { viewModel.openSettings() },
-                                onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                                onOpenArtistDetail = { name -> openArtistDetail(name, false) },
-                                contentPadding = PaddingValues(bottom = bottomContentPadding)
-                            )
-                        }
-                        NavTab.PLAYLISTS -> {
-                            LibraryScreen(
-                                favoriteCount = likedTracks.size,
-                                favoriteTrackIds = favoriteTrackIds,
-                                likedTracks = likedTracks,
-                                customPlaylists = customPlaylists,
-                                downloadedTracks = downloadedTracks,
-                                localTracks = localTracks,
-                                syncedPlaylistSession = syncedPlaylistSession,
-                                onSyncPlaylists = { a, b -> viewModel.syncPlaylists(a, b) },
-                                onUnsyncPlaylists = { viewModel.unsyncPlaylists() },
-                                onScanLocalAudio = { viewModel.scanLocalAudio() },
-                                isRefreshingLibrary = isScanningLocalAudio,
-                                onRefreshLibrary = { viewModel.scanLocalAudio() },
-                                isPlaying = isPlaying,
-                                currentTrack = currentTrack,
-                                onCreatePlaylist = { viewModel.createPlaylist(it) },
-                                onDeleteDownloadedTrack = { viewModel.deleteDownloadedTrack(it) },
-                                onDeletePlaylist = { viewModel.deletePlaylist(it) },
-                                onUpdatePlaylistTracks = { id, tracks -> viewModel.updatePlaylistTracks(id, tracks) },
-                                onUpdateLikedTracks = { viewModel.updateLikedTracks(it) },
-                                onDownloadAllTracks = { viewModel.downloadAllTracks(it) },
-                                downloadedTrackIds = downloadedTrackIds,
-                                downloadingTrackIds = downloadingTrackIds,
-                                queuedTrackIds = queuedTrackIds,
-                                failedTrackIds = failedTrackIds,
-                                activePlaylistDownloads = activePlaylistDownloads,
-                                onCancelPlaylistDownloads = { id, tracks -> viewModel.cancelPlaylistDownloads(id, tracks) },
-                                onDeleteDownloadedPlaylist = { viewModel.deleteDownloadedPlaylist(it) },
-                                onSearchClick = { viewModel.selectTab(NavTab.SEARCH) },
-                                onProfileClick = { viewModel.openSettings() },
-                                onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                                onPlayTracks = { tracks, shuffle ->
-                                    if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
-                                },
-                                onRemoveTrackFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
-                                onRestoreTrackToPlaylist = { plId, tr, idx -> viewModel.restoreTrackToPlaylist(plId, tr, idx) },
-                                onOpenArtistDetail = { name -> openArtistDetail(name, false) },
-                                isShuffleEnabled = isShuffleEnabled,
-                                onDetailStateChanged = { isLibraryDetailOpen = it },
-                                userPhotoUrl = userPhotoUrl,
-                                hazeState = hazeState,
-                                contentPadding = PaddingValues(bottom = bottomContentPadding)
-                            )
-                        }
-                        NavTab.SEARCH -> {
-                            SearchScreen(
-                                searchQuery = searchQuery,
-                                searchResults = searchResults,
-                                isSearching = isSearching,
-                                currentTrack = currentTrack,
-                                onQueryChanged = { viewModel.onSearchQueryChanged(it) },
-                                matchedArtist = searchMatchedArtist,
-                                onTrackClick = { track, list -> viewModel.playTrack(track, list) },
-                                onOpenArtistDetail = openArtistDetail,
-                                onAlbumClick = { browseId, title, artist, art, yr ->
-                                    viewModel.openAlbum(browseId, title, artist, art, yr)
-                                },
-                                onBackClick = { viewModel.selectTab(NavTab.HOME) },
-                                recentSearches = recentSearches,
-                                onAddRecentSearch = { viewModel.addRecentSearch(it) },
-                                onRemoveRecentSearch = { viewModel.removeRecentSearch(it) },
-                                onClearRecentSearches = { viewModel.clearRecentSearches() },
-                                onTrackOptionClick = { trackForOptions = it },
-                                contentPadding = PaddingValues(bottom = bottomContentPadding),
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        NavTab.SETTINGS -> {
-                            SettingsScreen(
-                                viewModel = viewModel,
-                                onBackClick = { viewModel.selectTab(NavTab.HOME) },
-                                contentPadding = PaddingValues(bottom = bottomContentPadding),
-                                displayName = displayName,
-                                likedCount = favoriteTrackIds.size,
-                                playlistsCount = customPlaylists.size,
-                                historyCount = playbackStats.recentTracks.size,
-                                streamingQuality = streamingQuality,
-                                onQualitySelected = { viewModel.setStreamingQuality(it) },
-                                onUpdateDisplayName = { viewModel.updateDisplayName(it) },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                }
+
+                // ── GPU-accelerated Album Detail Overlay ──
+                AnimatedVisibility(
+                    visible = currentAlbumDetail != null,
+                    enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.97f, animationSpec = tween(200)),
+                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.97f, animationSpec = tween(140))
+                ) {
+                    renderedAlbumDetail?.let { album ->
+                        AlbumDetailScreen(
+                            albumDetail = album,
+                            isLoading = isAlbumLoading,
+                            currentTrack = currentTrack,
+                            isPlaying = isPlaying,
+                            isShuffleEnabled = isShuffleEnabled,
+                            onBackClick = { viewModel.closeAlbum() },
+                            onPlayAllClick = { tracks, shuffle ->
+                                if (shuffle) viewModel.shuffleAndPlay(tracks) else viewModel.playTrackList(tracks, false)
+                            },
+                            onTrackClick = { track, list -> viewModel.playTrack(track, list) },
+                            onArtistClick = { nextArtist ->
+                                viewModel.closeAlbum()
+                                openArtistDetail(nextArtist, false)
+                            },
+                            onTrackOptionClick = { trackForOptions = it },
+                            onAddToQueue = { tracks -> viewModel.addTracksToQueue(tracks) },
+                            contentPadding = PaddingValues(bottom = bottomContentPadding),
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
@@ -899,10 +939,14 @@ fun MainScreen(
 
             // ── Layer 7: Shared Track Options Bottom Sheet & Add To Playlist Sheet ──
             if (trackForOptions != null) {
+                val selectedTrack = trackForOptions!!
+                val canRemoveFromHistory = remember(selectedTrack, playbackStats.recentTracks) {
+                    viewModel.isTrackInHistory(selectedTrack)
+                }
                 PlayerOverflowMenuSheet(
                     show = true,
                     onDismiss = { trackForOptions = null },
-                    track = trackForOptions!!,
+                    track = selectedTrack,
                     viewModel = viewModel,
                     onCollapsePlayer = {},
                     onOpenVideo = {
@@ -919,6 +963,12 @@ fun MainScreen(
                         showAddToPlaylistSheet = true
                     },
                     onOpenAudioSpecs = {},
+                    onRemoveFromHistory = if (canRemoveFromHistory) {
+                        {
+                            trackForOptions = null
+                            viewModel.removeTrackFromHistory(selectedTrack)
+                        }
+                    } else null,
                     onNavigateToArtist = { artistName ->
                         trackForOptions = null
                         openArtistDetail(artistName, false)

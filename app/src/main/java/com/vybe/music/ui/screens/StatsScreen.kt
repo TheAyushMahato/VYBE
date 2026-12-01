@@ -35,7 +35,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
@@ -52,9 +54,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import com.vybe.music.ui.components.VybeDropdownMenu
 import com.vybe.music.ui.components.VybeDropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -302,6 +306,13 @@ fun StatsScreen(
         val pullStateStats = rememberPullToRefreshState()
         val hapticStats = LocalHapticFeedback.current
         var hapticFiredStats by remember { mutableStateOf(false) }
+        val statsListState = rememberLazyListState()
+        val crystalHazeState = remember { HazeState() }
+        val isHeaderScrolled by remember {
+            derivedStateOf {
+                statsListState.firstVisibleItemIndex > 0 || statsListState.firstVisibleItemScrollOffset > 12
+            }
+        }
         LaunchedEffect(pullStateStats.distanceFraction) {
             if (pullStateStats.distanceFraction >= 1f && !hapticFiredStats) {
                 hapticStats.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -314,7 +325,9 @@ fun StatsScreen(
             isRefreshing = isRefreshingStats,
             onRefresh = onRefreshStats,
             state = pullStateStats,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .haze(state = crystalHazeState),
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullStateStats,
@@ -329,6 +342,7 @@ fun StatsScreen(
         ) {
         // ── Scrollable Body (Passes smoothly underneath Crystal Header) ──
         LazyColumn(
+            state = statsListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = statusBarTop + 82.dp,
@@ -337,37 +351,37 @@ fun StatsScreen(
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             // ── 1. Top User & Listening Time Row (Arrangement.SpaceBetween across full width) ──
-            item(key = "user_listening_time_row") {
+            item(key = "user_listening_time_row", contentType = "listening_time_row") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Left: Username pill (#161616, CircleShape, zero border)
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF161616))
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
-                        // Left: Username pill (#161616, CircleShape, zero border)
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFF161616))
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = userName,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
+                        Text(
+                            text = userName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
 
-                        // Right: Listening time pill (#161616, CircleShape, zero border)
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFF161616))
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
+                    // Right: Listening time pill (#161616, CircleShape, zero border)
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF161616))
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -382,7 +396,8 @@ fun StatsScreen(
                                     text = listeningDurationText,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
                                 )
                             }
                         }
@@ -420,7 +435,8 @@ fun StatsScreen(
                                         fontSize = 48.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
-                                        letterSpacing = (-0.5).sp
+                                        letterSpacing = (-0.5).sp,
+                                        style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum")
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
@@ -660,6 +676,8 @@ fun StatsScreen(
             // ── Single Source-of-Truth Crystal-Clear Zero-Blur Header ──
             VybeCrystalHeader(
                 title = "Statistics",
+                isScrolled = isHeaderScrolled,
+                hazeState = crystalHazeState,
                 onSearchClick = onSearchClick,
                 onProfileClick = onProfileClick,
                 userPhotoUrl = userPhotoUrl,
@@ -846,7 +864,8 @@ private fun StatCounterCard(
                 text = "$count",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = Color.White,
+                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum")
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(

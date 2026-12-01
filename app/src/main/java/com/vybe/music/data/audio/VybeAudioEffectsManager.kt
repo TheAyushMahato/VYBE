@@ -27,10 +27,14 @@ object VybeAudioEffectsManager {
 
     const val MIN_SAFE_GAIN_DB = -6.0f
     const val MAX_SAFE_GAIN_DB = 6.0f
+    private const val KEY_AUDIO_SCHEMA_VERSION = "audio_effects_schema_version"
+    private const val AUDIO_SCHEMA_VERSION = 2
 
     private var equalizer: Equalizer? = null
     private var currentSessionId: Int = 0
     private var isSystemSessionOpen: Boolean = false
+    @Volatile
+    private var schemaChecked = false
 
     fun init(context: Context, audioSessionId: Int) {
         if (audioSessionId <= 0) return
@@ -47,6 +51,20 @@ object VybeAudioEffectsManager {
         currentSessionId = sessionId
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!schemaChecked) {
+            schemaChecked = true
+            if (prefs.getInt(KEY_AUDIO_SCHEMA_VERSION, 0) < AUDIO_SCHEMA_VERSION) {
+                val editor = prefs.edit()
+                    .putBoolean(KEY_EQ_ENABLED, false)
+                    .putBoolean(KEY_SYSTEM_AUDIO_EFFECTS, false)
+                    .putInt(KEY_AUDIO_SCHEMA_VERSION, AUDIO_SCHEMA_VERSION)
+                for (i in 0 until 5) {
+                    editor.putFloat("$KEY_BAND_PREFIX$i", 0f)
+                }
+                editor.apply()
+                Log.i(TAG, "Reset legacy audio effect boosts to clean flat bypass (schema=$AUDIO_SCHEMA_VERSION)")
+            }
+        }
         val systemEffects = prefs.getBoolean(KEY_SYSTEM_AUDIO_EFFECTS, false)
         val eqEnabled = prefs.getBoolean(KEY_EQ_ENABLED, false)
 
@@ -116,11 +134,11 @@ object VybeAudioEffectsManager {
             val rawGains = FloatArray(bandCount) { i ->
                 val raw = prefs.getFloat("$KEY_BAND_PREFIX$i", 0f).coerceIn(MIN_SAFE_GAIN_DB, MAX_SAFE_GAIN_DB)
                 // Prevent harsh 4-8 kHz ear-fatigue spikes on upper-mid/treble bands (indices 3, 4)
-                if (i >= 3) raw.coerceAtMost(3.0f) else raw
+                if (i >= 3) raw.coerceAtMost(2.5f) else raw
             }
-            // Gentle -1.5 dB headroom limiting / pre-attenuation so positive EQ boosts never digitally clip
+            // Safe studio headroom limiting / pre-attenuation so positive EQ boosts never digitally clip
             val maxPositiveBoost = rawGains.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-            val headroomOffsetDb = if (maxPositiveBoost > 0f) -(1.5f + (maxPositiveBoost * 0.35f)) else 0f
+            val headroomOffsetDb = if (maxPositiveBoost > 0f) -(2.0f + (maxPositiveBoost * 0.40f)) else 0f
 
             for (i in 0 until bandCount) {
                 val safeDb = (rawGains[i] + headroomOffsetDb).coerceIn(MIN_SAFE_GAIN_DB, MAX_SAFE_GAIN_DB)

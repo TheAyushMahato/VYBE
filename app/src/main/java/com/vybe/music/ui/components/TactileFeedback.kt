@@ -26,8 +26,8 @@ fun Modifier.tactilePress(
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
         animationSpec = spring(
-            dampingRatio = 0.75f, // Subtle tactile snap
-            stiffness = Spring.StiffnessMediumLow // Snappy and immediate
+            dampingRatio = 0.72f, // Apple-grade fluid tactile snap
+            stiffness = 420f
         ),
         label = "tactile_scale"
     )
@@ -51,8 +51,8 @@ fun Modifier.bouncyClickable(
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
         animationSpec = spring(
-            dampingRatio = 0.75f,
-            stiffness = Spring.StiffnessMediumLow
+            dampingRatio = 0.72f,
+            stiffness = 420f
         ),
         label = "bouncy_clickable_scale"
     )

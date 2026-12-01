@@ -5,7 +5,10 @@ import android.content.Context
 import com.vybe.music.data.UserSessionManager
 import com.vybe.music.data.repository.LocalAudioRepository
 import com.vybe.music.ui.components.MiniEqualizerBars
-import androidx.compose.material.icons.rounded.AudioFile
+import com.vybe.music.utils.VybeHaptics
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Headphones
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -62,7 +65,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -85,7 +87,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import com.vybe.music.ui.components.vybeSpringClickable
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderCopy
@@ -597,6 +598,13 @@ fun LibraryScreen(
                 val pullStateLib = rememberPullToRefreshState()
                 val hapticLib = LocalHapticFeedback.current
                 var hapticFiredLib by remember { mutableStateOf(false) }
+                val libraryListState = rememberLazyListState()
+                val crystalHazeState = remember { HazeState() }
+                val isHeaderScrolled by remember {
+                    derivedStateOf {
+                        libraryListState.firstVisibleItemIndex > 0 || libraryListState.firstVisibleItemScrollOffset > 12
+                    }
+                }
                 LaunchedEffect(pullStateLib.distanceFraction) {
                     if (pullStateLib.distanceFraction >= 1f && !hapticFiredLib) {
                         hapticLib.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -609,7 +617,9 @@ fun LibraryScreen(
                     isRefreshing = isRefreshingLibrary,
                     onRefresh = onRefreshLibrary,
                     state = pullStateLib,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .haze(state = crystalHazeState),
                     indicator = {
                         PullToRefreshDefaults.Indicator(
                             state = pullStateLib,
@@ -623,9 +633,10 @@ fun LibraryScreen(
                     }
                 ) {
             LazyColumn(
+                state = libraryListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = statusBarTop + 64.dp,
+                    top = statusBarTop + 86.dp,
                     bottom = contentPadding.calculateBottomPadding()
                 ),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -742,7 +753,7 @@ fun LibraryScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFF18181B))
+                                .background(Color(0xFF181818))
                                 .vybeSpringClickable(pressedScale = 0.94f) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     syncPickerInitialId = null
@@ -786,8 +797,9 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
-                                .background(Color(0xFF2B2B2B))
+                                .background(Color(0xFF141414))
                                 .bouncyClickable(pressedScale = 0.96f) {
+                                    VybeHaptics.click(context)
                                     if (LocalAudioRepository.hasAudioPermission(context)) {
                                         if (localTracks.isEmpty()) onScanLocalAudio()
                                         isViewingLocalSongs = true
@@ -800,16 +812,16 @@ fun LibraryScreen(
                             Column {
                                 Box(
                                     modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0xFF383838)),
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1C1C1C)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.AudioFile,
+                                        imageVector = Icons.Rounded.Headphones,
                                         contentDescription = "Local songs",
                                         tint = PureWhite,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -823,7 +835,11 @@ fun LibraryScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (localTracks.isEmpty()) "Tap to scan" else "${localTracks.size} songs",
+                                    text = when {
+                                        localTracks.isEmpty() -> "Tap to scan"
+                                        localTracks.size == 1 -> "1 song"
+                                        else -> "${localTracks.size} songs"
+                                    },
                                     color = Color(0xFFA0A0A0),
                                     fontSize = 12.sp,
                                     maxLines = 1,
@@ -837,8 +853,9 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
-                                .background(Color(0xFF2B2B2B))
+                                .background(Color(0xFF141414))
                                 .bouncyClickable(pressedScale = 0.96f) {
+                                    VybeHaptics.click(context)
                                     isViewingDownloads = true
                                 }
                                 .padding(14.dp)
@@ -847,23 +864,23 @@ fun LibraryScreen(
                                 val isAnyDownloading = downloadingTrackIds.isNotEmpty() || queuedTrackIds.isNotEmpty() || activePlaylistDownloads.isNotEmpty()
                                 Box(
                                     modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0xFF383838)),
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1C1C1C)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isAnyDownloading) {
                                         CircularProgressIndicator(
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.4.dp,
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.2.dp,
                                             color = PureWhite
                                         )
                                     } else {
                                         Icon(
-                                            imageVector = Icons.Rounded.DownloadDone,
+                                            imageVector = Icons.Rounded.ArrowDownward,
                                             contentDescription = "Downloads",
                                             tint = PureWhite,
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
@@ -878,7 +895,7 @@ fun LibraryScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (isAnyDownloading) "${downloadedTracks.size} tracks • Downloading..." else if (downloadedTracks.isEmpty()) "0 tracks" else "${downloadedTracks.size} tracks",
+                                    text = if (isAnyDownloading) "${downloadedTracks.size} track${if (downloadedTracks.size == 1) "" else "s"} • Downloading..." else "${downloadedTracks.size} track${if (downloadedTracks.size == 1) "" else "s"}",
                                     color = Color(0xFFA0A0A0),
                                     fontSize = 12.sp,
                                     maxLines = 1,
@@ -897,7 +914,7 @@ fun LibraryScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 2.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF121214))
+                                .background(Color(0xFF121212))
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             Row(
@@ -915,7 +932,7 @@ fun LibraryScreen(
                                         modifier = Modifier
                                             .size(42.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0xFF222226)),
+                                            .background(Color(0xFF222222)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (syncedPlaylistSession.playlistAArtwork.isNotBlank()) {
@@ -944,7 +961,7 @@ fun LibraryScreen(
                                             .padding(start = 20.dp)
                                             .size(42.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0xFF2E2E34)),
+                                            .background(Color(0xFF282828)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (syncedPlaylistSession.playlistBArtwork.isNotBlank()) {
@@ -986,14 +1003,14 @@ fun LibraryScreen(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(Color(0xFF1E1E24))
+                                                .background(PureWhite)
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
                                             Text(
                                                 text = "ACTIVE",
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF5CCBDE),
+                                                color = Color.Black,
                                                 letterSpacing = 0.5.sp
                                             )
                                         }
@@ -1041,7 +1058,7 @@ fun LibraryScreen(
                                         modifier = Modifier
                                             .size(38.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF1C1C20))
+                                            .background(Color(0xFF1C1C1C))
                                             .vybeSpringClickable(pressedScale = 0.88f) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 onUnsyncPlaylists()
@@ -1148,7 +1165,7 @@ fun LibraryScreen(
                                         text = "Liked Songs",
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isLikedActive) Color(0xFF5CCBDE) else PureWhite,
+                                        color = PureWhite,
                                         letterSpacing = (-0.3).sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1156,15 +1173,6 @@ fun LibraryScreen(
                                     if (isLikedActive) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         MiniEqualizerBars(modifier = Modifier.size(14.dp))
-                                    }
-                                    if (isPinned) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.PushPin,
-                                            contentDescription = "Pinned",
-                                            tint = PureWhite,
-                                            modifier = Modifier.size(14.dp)
-                                        )
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(3.dp))
@@ -1178,7 +1186,7 @@ fun LibraryScreen(
                                     text = likedSubtitle,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Normal,
-                                    color = if (isLikedDownloading) Color(0xFF5CCBDE) else Color(0xFFA8A8A8),
+                                    color = if (isLikedDownloading) PureWhite else Color(0xFFA8A8A8),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1389,7 +1397,7 @@ fun LibraryScreen(
                                         text = playlist.title,
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isPlActive) Color(0xFF5CCBDE) else PureWhite,
+                                        color = PureWhite,
                                         letterSpacing = (-0.3).sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1397,15 +1405,6 @@ fun LibraryScreen(
                                     if (isPlActive) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         MiniEqualizerBars(modifier = Modifier.size(14.dp))
-                                    }
-                                    if (isPinned) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.PushPin,
-                                            contentDescription = "Pinned",
-                                            tint = PureWhite,
-                                            modifier = Modifier.size(14.dp)
-                                        )
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(3.dp))
@@ -1420,7 +1419,7 @@ fun LibraryScreen(
                                     text = customSubtitle,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Normal,
-                                    color = if (isCustomDownloading) Color(0xFF5CCBDE) else Color(0xFFA8A8A8),
+                                    color = if (isCustomDownloading) PureWhite else Color(0xFFA8A8A8),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1585,6 +1584,8 @@ fun LibraryScreen(
             // ── Single Source-of-Truth Crystal-Clear Zero-Blur Header ──
             VybeCrystalHeader(
                 title = "Playlists",
+                isScrolled = isHeaderScrolled,
+                hazeState = crystalHazeState,
                 onSearchClick = onSearchClick,
                 onProfileClick = onProfileClick,
                 userPhotoUrl = userPhotoUrl,
@@ -1826,7 +1827,8 @@ fun LibraryScreen(
                     syncPickerInitialId = null
                 },
                 sheetState = syncSheetState,
-                containerColor = Color(0xFF0E0E10),
+                containerColor = Color(0xFF0E0E0E),
+                tonalElevation = 0.dp,
                 scrimColor = Color.Black.copy(alpha = 0.70f),
                 shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
                 dragHandle = {
@@ -1871,7 +1873,7 @@ fun LibraryScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E1E24))
+                                .background(Color(0xFF1E1E1E))
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
@@ -1946,7 +1948,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(if (isSelected) Color(0xFF1E1E24) else Color(0xFF141416))
+                                        .background(if (isSelected) Color(0xFF1E1E1E) else Color(0xFF141414))
                                         .vybeSpringClickable(pressedScale = 0.97f) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             selectedIds = if (isSelected) {
@@ -1971,7 +1973,7 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .size(46.dp)
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .background(Color(0xFF222226)),
+                                                .background(Color(0xFF222222)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (item.artwork.isNotBlank()) {
@@ -2041,12 +2043,12 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .size(24.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isSelected) PureWhite else Color(0xFF25252A)),
+                                                .background(if (isSelected) PureWhite else Color(0xFF242424)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (isSelected) {
                                                 Icon(
-                                                    imageVector = Icons.Default.Check,
+                                                    imageVector = Icons.Rounded.Check,
                                                     contentDescription = "Selected",
                                                     tint = Color.Black,
                                                     modifier = Modifier.size(15.dp)
@@ -2066,7 +2068,7 @@ fun LibraryScreen(
                                 .fillMaxWidth()
                                 .height(52.dp)
                                 .clip(RoundedCornerShape(26.dp))
-                                .background(if (canSync) PureWhite else Color(0xFF1E1E22))
+                                .background(if (canSync) PureWhite else Color(0xFF1C1C1C))
                                 .vybeSpringClickable(pressedScale = if (canSync) 0.96f else 1f) {
                                     if (canSync) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2746,7 +2748,7 @@ fun PlaylistDetailScreen(
                                     Brush.verticalGradient(
                                         0.00f to Color(0xFF1E1E1E),
                                         0.45f to Color(0xFF151515),
-                                        0.78f to Color(0xFF0A0A0C),
+                                        0.78f to Color(0xFF0A0A0A),
                                         1.00f to Color(0xFF000000)
                                     )
                                 )
@@ -3198,15 +3200,17 @@ fun PlaylistDetailScreen(
                 val trackCardShape = getTrackCardShape(index, displayedTracks.size)
                 var showTrackMenu by remember { mutableStateOf(false) }
 
+                val isCurrentTrack = currentTrack?.id == track.id
                 val trackCardContent: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
                         .clip(trackCardShape)
-                        .background(Color(0xFF141414))
+                        .background(if (isCurrentTrack) Color(0xFF1C1C1C) else Color(0xFF141414))
                         .bouncyClickable(pressedScale = 0.98f) {
                             if (!isReorderMode) {
+                                VybeHaptics.click(context)
                                 onTrackClick(track, displayedTracks)
                             }
                         }
@@ -3227,14 +3231,21 @@ fun PlaylistDetailScreen(
 
                         // Title & Artist/Album Subtitle
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = PureWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = track.title,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isCurrentTrack) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    MiniEqualizerBars(isPlaying = isPlaying, modifier = Modifier.size(14.dp))
+                                }
+                            }
                             Spacer(modifier = Modifier.height(3.dp))
                             val subtitle = com.vybe.music.data.TrackMetadataIndex.formatSubtitle(track.artist, track.album)
                             val isTrackDownloading = track.id in downloadingTrackIds
@@ -3258,9 +3269,9 @@ fun PlaylistDetailScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                 } else if (isTrackDownloaded) {
                                     Icon(
-                                        imageVector = Icons.Rounded.DownloadDone,
+                                        imageVector = Icons.Rounded.Check,
                                         contentDescription = "Downloaded",
-                                        tint = Color(0xFFB5B5B5),
+                                        tint = PureWhite,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
@@ -3431,7 +3442,7 @@ fun PlaylistDetailScreen(
                     val dismissState = androidx.compose.material3.rememberSwipeToDismissBoxState(
                         confirmValueChange = { value ->
                             if (value == androidx.compose.material3.SwipeToDismissBoxValue.EndToStart) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                VybeHaptics.confirm(context)
                                 val removedIndex = index
                                 onDeleteTrack(track.id)
                                 snackbarScope.launch {
@@ -3505,7 +3516,7 @@ fun PlaylistDetailScreen(
         ) { data ->
             androidx.compose.material3.Snackbar(
                 snackbarData = data,
-                containerColor = Color(0xFF1C1C20),
+                containerColor = Color(0xFF1C1C1C),
                 contentColor = Color.White,
                 actionColor = Color.White,
                 shape = RoundedCornerShape(16.dp)

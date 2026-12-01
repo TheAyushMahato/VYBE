@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shuffle
+import com.vybe.music.ui.components.MiniEqualizerBars
+import com.vybe.music.utils.VybeHaptics
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -312,7 +314,7 @@ fun ArtistDetailScreen(
 
                                 // Follow / Following Pill Button (borderless)
                                 val followBg by animateColorAsState(
-                                    targetValue = if (isFollowed) Color(0xFF1E1E22) else Color.White,
+                                    targetValue = if (isFollowed) Color(0xFF1C1C1C) else Color.White,
                                     animationSpec = tween(durationMillis = 220),
                                     label = "follow_pill_bg"
                                 )
@@ -321,7 +323,10 @@ fun ArtistDetailScreen(
                                         .height(46.dp)
                                         .clip(CircleShape)
                                         .background(followBg)
-                                        .bouncyClickable(pressedScale = 0.92f) { onFollowToggle() }
+                                        .bouncyClickable(pressedScale = 0.92f) {
+                                            VybeHaptics.confirm(context)
+                                            onFollowToggle()
+                                        }
                                         .padding(horizontal = 18.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -370,6 +375,7 @@ fun ArtistDetailScreen(
                                     .background(Color(0xFFE0E0E0))
                                     .bouncyClickable {
                                         if (topSongs.isNotEmpty()) {
+                                            VybeHaptics.click(context)
                                             if (isCurrentArtistPlaying) {
                                                 onTrackClick(currentTrack ?: topSongs.first(), topSongs)
                                             } else {
@@ -449,7 +455,7 @@ fun ArtistDetailScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (isBioExpanded) "Show less" else "... Read more",
-                            color = Color(0xFF5CCBDE),
+                            color = Color(0xFFD0D0D0),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.clickable { isBioExpanded = !isBioExpanded }
@@ -495,14 +501,17 @@ fun ArtistDetailScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 1.5.dp)
                             .clip(cardShape)
-                            .background(Color(0xFF141414))
+                            .background(if (isCurrent) Color(0xFF1C1C1C) else Color(0xFF141414))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .bouncyClickable(pressedScale = 0.98f) { onTrackClick(track, topSongs) },
+                                .bouncyClickable(pressedScale = 0.98f) {
+                                    VybeHaptics.click(context)
+                                    onTrackClick(track, topSongs)
+                                },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             VybeTrackArtwork(
@@ -514,14 +523,21 @@ fun ArtistDetailScreen(
                             Spacer(modifier = Modifier.width(14.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    color = if (isCurrent) Color(0xFF5CCBDE) else Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = track.title,
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isCurrent) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        MiniEqualizerBars(isPlaying = isPlaying, modifier = Modifier.size(14.dp))
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = track.album.ifBlank { artistName },
@@ -922,7 +938,8 @@ private fun ArtistHeaderOptionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0E0E10),
+        containerColor = Color(0xFF0E0E0E),
+        tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.70f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {

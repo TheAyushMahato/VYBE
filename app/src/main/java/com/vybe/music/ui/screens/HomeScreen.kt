@@ -7,11 +7,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import com.vybe.music.ui.components.VybeTrackArtwork
+import com.vybe.music.utils.VybeHaptics
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -74,10 +77,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -88,6 +94,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -131,43 +138,7 @@ data class SpotlightArtist(
     val genre: String
 )
 
-val curatedHomeArtists = listOf(
-    SpotlightArtist(
-        name = "Arijit Singh",
-        imageUrl = "https://c.saavncdn.com/artists/Arijit_Singh_500x500.jpg",
-        genre = "Bollywood / Soul"
-    ),
-    SpotlightArtist(
-        name = "Diljit Dosanjh",
-        imageUrl = "https://c.saavncdn.com/artists/Diljit_Dosanjh_500x500.jpg",
-        genre = "Punjabi / Pop"
-    ),
-    SpotlightArtist(
-        name = "Karan Aujla",
-        imageUrl = "https://c.saavncdn.com/artists/Karan_Aujla_005_20260925061936_500x500.jpg",
-        genre = "Punjabi / Hip-Hop"
-    ),
-    SpotlightArtist(
-        name = "Pritam",
-        imageUrl = "https://c.saavncdn.com/artists/Pritam_Chakraborty-20170711073326_500x500.jpg",
-        genre = "Bollywood Composer"
-    ),
-    SpotlightArtist(
-        name = "Alan Walker",
-        imageUrl = "https://c.saavncdn.com/artists/Alan_Walker_003_20231116095443_500x500.jpg",
-        genre = "Electronic / EDM"
-    ),
-    SpotlightArtist(
-        name = "AP Dhillon",
-        imageUrl = "https://c.saavncdn.com/artists/AP_Dhillon_004_20251023102150_500x500.jpg",
-        genre = "Indo-Western Hip-Hop"
-    ),
-    SpotlightArtist(
-        name = "The Weeknd",
-        imageUrl = "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg",
-        genre = "R&B / Synthwave"
-    )
-)
+val curatedHomeArtists = emptyList<SpotlightArtist>()
 
 data class EditorialMix(
     val title: String,
@@ -177,33 +148,8 @@ data class EditorialMix(
 )
 
 object VybeFlowHeroPosters {
-    // Curated iconic, highly aesthetic album & single covers
-    val CURATED_ICONIC_POSTERS = listOf(
-        // Arctic Monkeys - AM (Do I Wanna Know?, I Wanna Be Yours)
-        "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/bf/25/11/bf251141-860d-71b5-6fbf-89912079fef7/887828031797.jpg/1000x1000bb.jpg",
-        // Arctic Monkeys - Favourite Worst Nightmare (505)
-        "https://is1-ssl.mzstatic.com/image/thumb/Music114/v4/a4/c4/15/a4c4153b-eefc-7df9-59eb-03b608933b9e/887828038864.rgb.jpg/1000x1000bb.jpg",
-        // The Weeknd - After Hours
-        "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/71/6a/c5/716ac5b9-1f2e-07f9-843b-31d7e7e59b20/20UMGIM10356.rgb.jpg/1000x1000bb.jpg",
-        // The Weeknd - Starboy
-        "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/ec/3b/b1/ec3bb1ec-aa7c-8716-16e5-4f329971844b/16UMGIM56468.rgb.jpg/1000x1000bb.jpg",
-        // The Weeknd - House Of Balloons
-        "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/ad/43/40/ad434005-7f30-7cb7-05c0-4286134b2cfc/21UMGIM22543.rgb.jpg/1000x1000bb.jpg",
-        // JENNIE - Mantra
-        "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/7e/61/98/7e6198f3-b9dc-c3c7-beff-1e4e3751717d/196872557457.jpg/1000x1000bb.jpg",
-        // Britney Spears - In The Zone (Toxic)
-        "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/d5/43/8a/d5438a2e-4860-2ff8-86a0-a92c48858a7f/886444007801.jpg/1000x1000bb.jpg",
-        // Britney Spears - Circus (Womanizer)
-        "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/e0/75/ca/e075ca33-21c8-2b81-d102-f3f2ae18e5cf/886444007825.jpg/1000x1000bb.jpg",
-        // Lana Del Rey - Born to Die (Summertime Sadness)
-        "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/c6/df/97/c6df9724-4f01-f18c-3677-80ecdc856dfa/00602527934243.rgb.jpg/1000x1000bb.jpg",
-        // Lana Del Rey - Ultraviolence (West Coast)
-        "https://is1-ssl.mzstatic.com/image/thumb/Music114/v4/b8/b8/b4/b8b8b408-7a5f-e555-5f53-29ec8ad4e427/00602537874485.rgb.jpg/1000x1000bb.jpg",
-        // Pritam, Arijit Singh - Brahmastra
-        "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-1000x1000.jpg",
-        // Diljit Dosanjh - G.O.A.T.
-        "https://c.saavncdn.com/597/G-O-A-T-Punjabi-2020-20240708055140-1000x1000.jpg"
-    )
+    // No hardcoded personal covers — Vybe Flow resolves exclusively from this user's taste & live charts
+    val CURATED_ICONIC_POSTERS = emptyList<String>()
 
     fun isValidHeroArtwork(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -233,6 +179,7 @@ fun HomeScreen(
     trendingTracks: List<Track>,
     top5DailyTracks: List<Track> = emptyList(),
     spotlightArtists: List<ArtistSummary> = emptyList(),
+    vybeFlowPosterUrl: String = "",
     quickPicks: List<Track> = emptyList(),
     freshFinds: List<Track> = emptyList(),
     albumsForYou: List<EditorialAlbum> = emptyList(),
@@ -261,6 +208,8 @@ fun HomeScreen(
     onPlayTracks: (List<Track>, Boolean) -> Unit = { _, _ -> },
     onOpenArtistDetail: (String, Boolean) -> Unit = { _, _ -> },
     onAlbumClick: (browseId: String?, albumTitle: String, artistName: String, artworkUrl: String, year: String) -> Unit = { _, _, _, _, _ -> },
+    recentTracks: List<Track> = emptyList(),
+    onPlayVybeFlow: () -> Unit = {},
     userPhotoUrl: String? = null,
     hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
@@ -295,67 +244,24 @@ fun HomeScreen(
         TrackUtils.deduplicateTracks(combined, favoriteTrackIds)
     }
 
-    // Top 5 Global Trending Artists for Spotlight Pager (refreshed every 24h, guaranteed high-res images)
+    val context = LocalContext.current
+
+    // Single taste-matched Artist Spotlight hero (6h / new-day rotation, zero auto-carousel)
     val activeSpotlightArtists = remember(spotlightArtists) {
         if (spotlightArtists.isNotEmpty()) {
-            spotlightArtists.take(5)
+            spotlightArtists.take(1)
         } else {
             ArtistRepository.getInitialSpotlightArtists()
         }
     }
 
-    // Dynamic Vybe Flow Hero Artwork Selector (User's real taste + Curated iconic pool, zero BTS)
-    val context = LocalContext.current
-    var launchRotationIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val prefs = context.getSharedPreferences("vybe_flow_hero", Context.MODE_PRIVATE)
-            if (prefs.getString("poster_url", "").orEmpty().lowercase().contains("bts")) {
-                prefs.edit().remove("poster_url").apply()
-            }
-            val launchCount = prefs.getInt("launch_rotation_counter", 0)
-            prefs.edit().putInt("launch_rotation_counter", launchCount + 1).apply()
-            launchRotationIndex = launchCount
-        }
-    }
-
-    val dailyHeroPosterUrl = remember(likedTracks, artistTracks, top5DailyTracks, trendingTracks, heroRefreshKey, launchRotationIndex) {
-        val userTasteCovers = mutableListOf<String>()
-
-        likedTracks.forEach { track ->
-            if (VybeFlowHeroPosters.isValidHeroArtwork(track.artworkUrl) && !track.artist.contains("bts", true) && !track.title.contains("bts", true)) {
-                userTasteCovers.add(VybeFlowHeroPosters.upgradeToHdArtwork(track.artworkUrl))
-            }
-        }
-        artistTracks.forEach { track ->
-            if (VybeFlowHeroPosters.isValidHeroArtwork(track.artworkUrl) && !track.artist.contains("bts", true) && !track.title.contains("bts", true)) {
-                userTasteCovers.add(VybeFlowHeroPosters.upgradeToHdArtwork(track.artworkUrl))
-            }
-        }
-        top5DailyTracks.forEach { track ->
-            if (VybeFlowHeroPosters.isValidHeroArtwork(track.artworkUrl) && !track.artist.contains("bts", true) && !track.title.contains("bts", true)) {
-                userTasteCovers.add(VybeFlowHeroPosters.upgradeToHdArtwork(track.artworkUrl))
-            }
-        }
-        trendingTracks.forEach { track ->
-            if (VybeFlowHeroPosters.isValidHeroArtwork(track.artworkUrl) && !track.artist.contains("bts", true) && !track.title.contains("bts", true)) {
-                userTasteCovers.add(VybeFlowHeroPosters.upgradeToHdArtwork(track.artworkUrl))
-            }
-        }
-
-        val pool = if (userTasteCovers.isNotEmpty()) {
-            (userTasteCovers.distinct().shuffled() + VybeFlowHeroPosters.CURATED_ICONIC_POSTERS)
+    // 5-hour locked, language-matched Vybe Flow Hero Poster (resolved per-UID in PlayerViewModel)
+    val dailyHeroPosterUrl = remember(vybeFlowPosterUrl) {
+        if (VybeFlowHeroPosters.isValidHeroArtwork(vybeFlowPosterUrl)) {
+            VybeFlowHeroPosters.upgradeToHdArtwork(vybeFlowPosterUrl)
         } else {
-            VybeFlowHeroPosters.CURATED_ICONIC_POSTERS
+            ""
         }
-
-        val chosenIndex = if (heroRefreshKey > 0) {
-            heroRefreshKey % pool.size
-        } else {
-            launchRotationIndex % pool.size
-        }
-
-        pool[chosenIndex.coerceIn(0, pool.size - 1)]
     }
 
     // Top 5 tracks (mapped to best album versions from allTracks)
@@ -371,98 +277,158 @@ fun HomeScreen(
         TrackUtils.deduplicateTracks(base, favoriteTrackIds).take(5)
     }
 
-    // 1. Quick picks tracks (deduplicated and excludes any tracks already in the Hero Carousel)
-    val quickPicksTracks = remember(quickPicks, allTracks, heroTracks) {
+    // 1. Quick picks tracks (strictly mirrors personalized quickPicks or user's own taste, never unrelated charts)
+    val quickPicksTracks = remember(quickPicks, likedTracks, recentTracks, allTracks, heroTracks) {
         val heroKeys = heroTracks.map { TrackUtils.normalizeTrackKey(it.title, it.artist) }.toSet()
-        val pool = if (quickPicks.isNotEmpty()) quickPicks else allTracks
+        val pool = when {
+            quickPicks.isNotEmpty() -> quickPicks
+            likedTracks.isNotEmpty() || recentTracks.isNotEmpty() -> TrackUtils.deduplicateTracks(likedTracks + recentTracks)
+            else -> allTracks
+        }
         val nonHero = pool.filter { TrackUtils.normalizeTrackKey(it.title, it.artist) !in heroKeys }
-        if (nonHero.isNotEmpty()) nonHero.take(8) else pool.take(8)
+        if (nonHero.isNotEmpty()) nonHero.take(12) else pool.take(12)
     }
 
-    // 2. Fresh finds tracks (unique from both Hero and Quick Picks)
-    val freshFindsTracks = remember(freshFinds, allTracks, heroTracks, quickPicksTracks) {
-        val usedKeys = (heroTracks + quickPicksTracks).map { TrackUtils.normalizeTrackKey(it.title, it.artist) }.toSet()
-        val pool = if (freshFinds.isNotEmpty()) freshFinds else allTracks
-        val remaining = pool.filter { TrackUtils.normalizeTrackKey(it.title, it.artist) !in usedKeys }
-        if (remaining.isNotEmpty()) remaining.take(8) else pool.drop(2).take(8).ifEmpty { pool }
+    // 3. Jump back in tracks (100% genuine listening history ONLY — never pad or fall back to charts)
+    val jumpBackInTracks = remember(recentTracks) {
+        TrackUtils.deduplicateTracks(recentTracks)
+            .filter {
+                it.title.isNotBlank() &&
+                    !it.title.equals("I'm old but I ain't dead", ignoreCase = true)
+            }
+            .take(8)
     }
 
-    // 3. Jump back in tracks
-    val jumpBackInTracks = remember(allTracks) {
-        allTracks.reversed().take(8)
+    // 2. Fresh finds tracks (100% unheard & cross-deduplicated; snapshot history keys per feed/refresh so playing from Fresh finds doesn't shift list mid-session)
+    val snapshotHistoryKeys = remember(freshFinds, heroRefreshKey) {
+        jumpBackInTracks.flatMap { listOf(it.id, TrackUtils.normalizeTrackKey(it.title, it.artist)) }.toSet()
+    }
+    val freshFindsTracks = remember(freshFinds, heroTracks, quickPicksTracks, homeSmartRecommendation.tracks, snapshotHistoryKeys) {
+        if (freshFinds.isEmpty()) {
+            emptyList()
+        } else {
+            val usedIds = (heroTracks + quickPicksTracks + homeSmartRecommendation.tracks)
+                .map { it.id }
+                .toSet() + snapshotHistoryKeys
+            val usedKeys = (heroTracks + quickPicksTracks + homeSmartRecommendation.tracks)
+                .map { TrackUtils.normalizeTrackKey(it.title, it.artist) }
+                .toSet() + snapshotHistoryKeys
+            freshFinds
+                .filter { track ->
+                    track.id !in usedIds &&
+                        TrackUtils.normalizeTrackKey(track.title, track.artist) !in usedKeys
+                }
+                .take(12)
+        }
     }
 
-    // 4. Mixes to explore items (dynamically generated from user's selected/top artists)
-    val mixes = remember(allTracks, userSelectedArtists) {
-        val userArtistsList = userSelectedArtists.toList()
+    // 4. Mixes to explore items (dynamically generated from user's real listening/liked/followed artists)
+    val mixes = remember(allTracks, userSelectedArtists, likedTracks, recentTracks, quickPicks) {
+        val personalPool = TrackUtils.deduplicateTracks(likedTracks + recentTracks + quickPicks + allTracks)
+        val userArtistsList = userSelectedArtists
+            .filter { it.isNotBlank() && !it.equals("Featured", ignoreCase = true) }
+            .distinctBy { it.lowercase() }
         val generated = mutableListOf<EditorialMix>()
 
-        for (artistName in userArtistsList.take(3)) {
-            val matchingTracks = allTracks.filter { it.artist.contains(artistName, ignoreCase = true) }
+        for (artistName in userArtistsList.take(4)) {
+            val matchingTracks = personalPool.filter { it.artist.contains(artistName, ignoreCase = true) }
             val summary = ArtistRepository.findVerifiedSummary(artistName)
             val validSummaryImg = summary?.imageUrl?.takeIf { ArtistRepository.isValidArtistImageUrl(it) }
             val topTrackCover = matchingTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
-                ?: allTracks.firstOrNull { it.artist.contains(artistName, ignoreCase = true) && it.artworkUrl.isNotBlank() }?.artworkUrl
-                ?: allTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
-            val artUrl = validSummaryImg
-                ?: topTrackCover
-                ?: "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg"
+                ?: personalPool.firstOrNull { it.artist.contains(artistName, ignoreCase = true) && it.artworkUrl.isNotBlank() }?.artworkUrl
+            val artUrl = topTrackCover ?: validSummaryImg ?: ""
+            val mixTracks = if (matchingTracks.isNotEmpty()) {
+                matchingTracks
+            } else {
+                personalPool.filter { t ->
+                    userArtistsList.any { a -> t.artist.contains(a, ignoreCase = true) }
+                }.ifEmpty { allTracks.take(8) }
+            }
 
             generated.add(
                 EditorialMix(
                     title = "$artistName Mix",
                     subtitle = "Top tracks, melodic vibes & hits",
                     artworkUrl = artUrl,
-                    tracks = matchingTracks.ifEmpty { allTracks.shuffled().take(5) }
+                    tracks = mixTracks
                 )
             )
         }
 
-        if (generated.size < 4) {
-            generated.add(
-                EditorialMix(
-                    title = "Late Night Chill",
-                    subtitle = "Emotional acoustic & atmospheric vibes",
-                    artworkUrl = "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-500x500.jpg",
-                    tracks = allTracks.shuffled(java.util.Random(11)).take(5)
+        val fallbackCover1 = (likedTracks + recentTracks + quickPicks + allTracks).firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+        val fallbackCover2 = (likedTracks + recentTracks + quickPicks + allTracks).drop(1).firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl ?: fallbackCover1
+
+        if (generated.size < 4 && (likedTracks.isNotEmpty() || recentTracks.isNotEmpty() || allTracks.isNotEmpty())) {
+            val chillPool = (recentTracks + likedTracks + allTracks).distinctBy { it.id }.take(8)
+            if (chillPool.isNotEmpty()) {
+                generated.add(
+                    EditorialMix(
+                        title = "Late Night Chill",
+                        subtitle = "Atmospheric & mellow picks for you",
+                        artworkUrl = fallbackCover1,
+                        tracks = chillPool
+                    )
                 )
-            )
+            }
         }
-        if (generated.size < 4) {
-            generated.add(
-                EditorialMix(
-                    title = "Discover Weekly",
-                    subtitle = "Fresh tracks picked for your taste",
-                    artworkUrl = "https://c.saavncdn.com/artists/Alan_Walker_003_20231116095443_500x500.jpg",
-                    tracks = allTracks.shuffled(java.util.Random(23)).take(5)
+        if (generated.size < 4 && (quickPicks.isNotEmpty() || allTracks.isNotEmpty())) {
+            val discoverPool = (quickPicks + allTracks).distinctBy { it.id }.take(8)
+            if (discoverPool.isNotEmpty()) {
+                generated.add(
+                    EditorialMix(
+                        title = "Discover Weekly",
+                        subtitle = "Fresh tracks picked for your taste",
+                        artworkUrl = fallbackCover2,
+                        tracks = discoverPool
+                    )
                 )
-            )
+            }
         }
         generated.take(4)
     }
 
-    // 5. Dynamic Artists for you (prioritizing user's chosen artists)
-    val homeArtistsForYou = remember(userSelectedArtists, allTracks) {
-        val userArtistsList = userSelectedArtists.toList()
-        val list = mutableListOf<SpotlightArtist>()
-        for (artistName in userArtistsList) {
+    // 5. Dynamic Artists for you (100% derived from user's real listening/liked/followed/related artists)
+    val homeArtistsForYou = remember(userSelectedArtists, recentTracks, likedTracks, spotlightArtists, allTracks) {
+        val personalPool = TrackUtils.deduplicateTracks(likedTracks + recentTracks + allTracks)
+        val seedNames = (
+            userSelectedArtists +
+                (recentTracks + likedTracks).map { TrackUtils.extractPrimaryArtist(it.artist) }
+            )
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("Featured", true) && !it.equals("Unknown Artist", true) }
+            .distinctBy { it.lowercase() }
+
+        // Synchronously find verified catalog peers matching the same genres as user's top artists
+        val seedGenres = seedNames.take(3).mapNotNull { name ->
+            ArtistRepository.findVerifiedSummary(name)?.genre?.lowercase()
+        }
+        val genreTokens = seedGenres.flatMap { it.split("/", ",", " ") }.map { it.trim() }.filter { it.length >= 3 }.toSet()
+        val peerCatalogArtists = if (genreTokens.isNotEmpty()) {
+            ArtistRepository.verifiedCatalog.filter { summary ->
+                seedNames.none { it.equals(summary.name, ignoreCase = true) } &&
+                    genreTokens.any { tok -> summary.genre.lowercase().contains(tok) }
+            }.map { it.name }
+        } else {
+            spotlightArtists.map { it.name }
+        }
+
+        val chartArtistNames = if (seedNames.isEmpty()) {
+            allTracks.map { TrackUtils.extractPrimaryArtist(it.artist) }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+        } else emptyList()
+
+        val orderedNames = (seedNames + peerCatalogArtists + chartArtistNames)
+            .distinctBy { it.lowercase() }
+            .take(8)
+
+        orderedNames.map { artistName ->
             val summary = ArtistRepository.findVerifiedSummary(artistName)
             val validPic = summary?.imageUrl?.takeIf { ArtistRepository.isValidArtistImageUrl(it) }
-                ?: allTracks.firstOrNull { it.artist.contains(artistName, ignoreCase = true) && it.artworkUrl.isNotBlank() }?.artworkUrl
-                ?: allTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
-                ?: "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg"
-            list.add(SpotlightArtist(name = artistName, imageUrl = validPic, genre = summary?.genre ?: "Contemporary Pop"))
+                ?: personalPool.firstOrNull { it.artist.contains(artistName, ignoreCase = true) && it.artworkUrl.isNotBlank() }?.artworkUrl
+                ?: ""
+            SpotlightArtist(name = artistName, imageUrl = validPic, genre = summary?.genre ?: "Artist")
         }
-        for (sa in curatedHomeArtists) {
-            if (list.none { it.name.equals(sa.name, ignoreCase = true) }) {
-                val validPic = sa.imageUrl.takeIf { ArtistRepository.isValidArtistImageUrl(it) }
-                    ?: allTracks.firstOrNull { it.artist.contains(sa.name, ignoreCase = true) && it.artworkUrl.isNotBlank() }?.artworkUrl
-                    ?: allTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
-                    ?: sa.imageUrl
-                list.add(sa.copy(imageUrl = validPic))
-            }
-        }
-        list.take(8)
     }
 
     // 6. Trending today tracks
@@ -571,22 +537,20 @@ fun HomeScreen(
         }
 
         val lazyListState = rememberLazyListState()
-        val showPinnedTitle by remember {
+        val crystalHazeState = remember { HazeState() }
+        val isHeaderScrolled by remember {
             derivedStateOf {
-                lazyListState.firstVisibleItemIndex > 0 || lazyListState.firstVisibleItemScrollOffset > 80
+                lazyListState.firstVisibleItemIndex > 0 || lazyListState.firstVisibleItemScrollOffset > 12
             }
         }
-        val titleAlpha by animateFloatAsState(
-            targetValue = if (showPinnedTitle) 1f else 0f,
-            animationSpec = tween(durationMillis = 200),
-            label = "home_title_alpha"
-        )
 
         PullToRefreshBox(
             isRefreshing = isRefreshingHome,
             onRefresh = onRefreshHome,
             state = pullState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .haze(state = crystalHazeState),
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullState,
@@ -603,7 +567,7 @@ fun HomeScreen(
             state = lazyListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                top = statusBarTop + 64.dp, // Below pinned header with status bar
+                top = statusBarTop + 64.dp,
                 bottom = contentPadding.calculateBottomPadding()
             ),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -644,9 +608,7 @@ fun HomeScreen(
                 VybeFlowHeroCard(
                     artworkUrl = dailyHeroPosterUrl,
                     onPlayClick = {
-                        if (allTracks.isNotEmpty()) {
-                            onPlayTracks(allTracks, true)
-                        }
+                        onPlayVybeFlow()
                     },
                     shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
                     modifier = Modifier
@@ -657,9 +619,19 @@ fun HomeScreen(
 
             // ── Section 1: Quick picks ────
             item(key = "home_quick_picks", contentType = "carousel_section") {
+                val quickPicksListState = rememberAutoResetLazyListState(
+                    firstItemKey = quickPicksTracks.firstOrNull()?.id,
+                    refreshTrigger = heroRefreshKey
+                )
+                val cleanSeedArtist = selectedArtist.trim()
+                val quickPicksSubtitle = if (cleanSeedArtist.isNotBlank() && !cleanSeedArtist.equals("Featured", ignoreCase = true)) {
+                    "Because you listen to $cleanSeedArtist"
+                } else {
+                    "Popular picks to get you started"
+                }
                 HomeGroupedSection(
                     title = "Quick picks",
-                    subtitle = "Because you listen to ${selectedArtist.ifEmpty { "Arijit Singh" }}",
+                    subtitle = quickPicksSubtitle,
                     shape = RoundedCornerShape(8.dp),
                     showShuffleIcon = true,
                     showPlayAll = true,
@@ -667,6 +639,7 @@ fun HomeScreen(
                     onPlayAllClick = { onPlayTracks(quickPicksTracks, false) }
                 ) {
                     LazyRow(
+                        state = quickPicksListState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -686,79 +659,48 @@ fun HomeScreen(
                 }
             }
 
-            // ── Section 1.5: Dynamic Personalized Genre Recommendations ────
+            // ── Section 1.5: Dynamic Personalized Genre Recommendations (1-line marquee header, zero pill tags) ────
             if (homeSmartRecommendation.tracks.isNotEmpty()) {
                 item(key = "home_smart_genre_recs", contentType = "smart_genre_section") {
+                    val smartRecListState = rememberAutoResetLazyListState(
+                        firstItemKey = homeSmartRecommendation.tracks.firstOrNull()?.id,
+                        refreshTrigger = heroRefreshKey
+                    )
                     val recTitle = if (homeSmartRecommendation.activeGenre.isNotBlank()) {
                         "Because you listen to ${homeSmartRecommendation.activeGenre}"
                     } else {
                         "Picked for your vibe"
                     }
-                    val recSubtitle = if (homeSmartRecommendation.topGenres.isNotEmpty()) {
-                        "Based on your top genres • ${homeSmartRecommendation.topGenres.joinToString(", ")}"
-                    } else {
-                        "Tailored to your listening taste"
-                    }
                     HomeGroupedSection(
                         title = recTitle,
-                        subtitle = recSubtitle,
+                        subtitle = "Tailored to your listening taste",
+                        singleLineMarquee = true,
                         shape = RoundedCornerShape(8.dp),
                         showShuffleIcon = true,
                         showPlayAll = true,
                         onShuffleClick = { onPlayTracks(homeSmartRecommendation.tracks, true) },
                         onPlayAllClick = { onPlayTracks(homeSmartRecommendation.tracks, false) }
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (homeSmartRecommendation.topGenres.size > 1) {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    items(
-                                        items = homeSmartRecommendation.topGenres,
-                                        key = { "vibe_chip_$it" },
-                                        contentType = { "vibe_chip" }
-                                    ) { genreChip ->
-                                        val isSelected = genreChip.equals(homeSmartRecommendation.activeGenre, ignoreCase = true)
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(if (isSelected) Color.White else Color(0xFF202024))
-                                                .bouncyClickable(pressedScale = 0.94f) {
-                                                    onVibeGenreSelect(genreChip)
-                                                }
-                                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                                        ) {
-                                            Text(
-                                                text = genreChip,
-                                                color = if (isSelected) Color.Black else Color.White,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(
-                                    items = homeSmartRecommendation.tracks,
-                                    key = { "smart_${it.id}" },
-                                    contentType = { "track_card" }
-                                ) { track ->
-                                    val isCurrent = currentTrack?.id == track.id
-                                    EditorialCard(
-                                        artworkUrl = track.artworkUrl,
-                                        title = track.title,
-                                        subtitle = track.artist,
-                                        showPlayOverlay = true,
-                                        isPlaying = isPlaying && isCurrent,
-                                        onClick = { onTrackClick(track, homeSmartRecommendation.tracks) },
-                                        onPlayOverlayClick = { onTrackClick(track, homeSmartRecommendation.tracks) }
-                                    )
-                                }
+                        LazyRow(
+                            state = smartRecListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(
+                                items = homeSmartRecommendation.tracks,
+                                key = { "smart_${it.id}" },
+                                contentType = { "track_card" }
+                            ) { track ->
+                                val isCurrent = currentTrack?.id == track.id
+                                EditorialCard(
+                                    artworkUrl = track.artworkUrl,
+                                    title = track.title,
+                                    subtitle = track.artist,
+                                    showPlayOverlay = true,
+                                    isPlaying = isPlaying && isCurrent,
+                                    onClick = { onTrackClick(track, homeSmartRecommendation.tracks) },
+                                    onPlayOverlayClick = { onTrackClick(track, homeSmartRecommendation.tracks) }
+                                )
                             }
                         }
                     }
@@ -766,61 +708,76 @@ fun HomeScreen(
             }
 
             // ── Section 2: Fresh finds ────
-            item(key = "home_fresh_finds", contentType = "carousel_section") {
-                HomeGroupedSection(
-                    title = "Fresh finds",
-                    subtitle = "New tracks tailored to your rotation",
-                    shape = RoundedCornerShape(8.dp),
-                    showShuffleIcon = true,
-                    showPlayAll = true,
-                    onShuffleClick = { onPlayTracks(freshFindsTracks, true) },
-                    onPlayAllClick = { onPlayTracks(freshFindsTracks, false) }
-                ) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            if (freshFindsTracks.isNotEmpty()) {
+                item(key = "home_fresh_finds", contentType = "carousel_section") {
+                    val freshFindsListState = rememberAutoResetLazyListState(
+                        firstItemKey = freshFindsTracks.firstOrNull()?.id,
+                        refreshTrigger = heroRefreshKey
+                    )
+                    HomeGroupedSection(
+                        title = "Fresh finds",
+                        subtitle = "New unheard tracks tailored to your taste",
+                        shape = RoundedCornerShape(8.dp),
+                        showShuffleIcon = true,
+                        showPlayAll = true,
+                        onShuffleClick = { onPlayTracks(freshFindsTracks, true) },
+                        onPlayAllClick = { onPlayTracks(freshFindsTracks, false) }
                     ) {
-                        items(freshFindsTracks, key = { "ff_${it.id}" }, contentType = { "track_card" }) { track ->
-                            val isCurrent = currentTrack?.id == track.id
-                            EditorialCard(
-                                artworkUrl = track.artworkUrl,
-                                title = track.title,
-                                subtitle = track.artist,
-                                badgeText = "NEW",
-                                showPlayOverlay = true,
-                                isPlaying = isPlaying && isCurrent,
-                                onClick = { onTrackClick(track, freshFindsTracks) },
-                                onPlayOverlayClick = { onTrackClick(track, freshFindsTracks) }
-                            )
+                        LazyRow(
+                            state = freshFindsListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(freshFindsTracks, key = { "ff_${it.id}" }, contentType = { "track_card" }) { track ->
+                                val isCurrent = currentTrack?.id == track.id
+                                EditorialCard(
+                                    artworkUrl = track.artworkUrl,
+                                    title = track.title,
+                                    subtitle = track.artist,
+                                    badgeText = "NEW",
+                                    showPlayOverlay = true,
+                                    isPlaying = isPlaying && isCurrent,
+                                    onClick = { onTrackClick(track, freshFindsTracks) },
+                                    onPlayOverlayClick = { onTrackClick(track, freshFindsTracks) }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // ── Section 3: Jump back in ────
-            item(key = "home_jump_back_in", contentType = "carousel_section") {
-                HomeGroupedSection(
-                    title = "Jump back in",
-                    subtitle = "From your listening history",
-                    shape = RoundedCornerShape(8.dp),
-                    showPlayAll = true,
-                    onPlayAllClick = { onPlayTracks(jumpBackInTracks, false) }
-                ) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            // ── Section 3: Jump back in (only when user has >= 2 real played history tracks) ────
+            if (jumpBackInTracks.size >= 2) {
+                item(key = "home_jump_back_in", contentType = "carousel_section") {
+                    val jumpBackInListState = rememberAutoResetLazyListState(
+                        firstItemKey = jumpBackInTracks.firstOrNull()?.id,
+                        refreshTrigger = heroRefreshKey
+                    )
+                    HomeGroupedSection(
+                        title = "Jump back in",
+                        subtitle = "From your listening history",
+                        shape = RoundedCornerShape(8.dp),
+                        showPlayAll = true,
+                        onPlayAllClick = { onPlayTracks(jumpBackInTracks, false) }
                     ) {
-                        items(jumpBackInTracks, key = { "jbi_${it.id}" }, contentType = { "track_card" }) { track ->
-                            val isCurrent = currentTrack?.id == track.id
-                            EditorialCard(
-                                artworkUrl = track.artworkUrl,
-                                title = track.title,
-                                subtitle = track.artist,
-                                showPlayOverlay = true,
-                                isPlaying = isPlaying && isCurrent,
-                                onClick = { onTrackClick(track, jumpBackInTracks) },
-                                onPlayOverlayClick = { onTrackClick(track, jumpBackInTracks) }
-                            )
+                        LazyRow(
+                            state = jumpBackInListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(jumpBackInTracks, key = { "jbi_${it.id}" }, contentType = { "track_card" }) { track ->
+                                val isCurrent = currentTrack?.id == track.id
+                                EditorialCard(
+                                    artworkUrl = track.artworkUrl,
+                                    title = track.title,
+                                    subtitle = track.artist,
+                                    showPlayOverlay = true,
+                                    isPlaying = isPlaying && isCurrent,
+                                    onClick = { onTrackClick(track, jumpBackInTracks) },
+                                    onPlayOverlayClick = { onTrackClick(track, jumpBackInTracks) },
+                                    onOptionClick = { onTrackOptionClick(track) }
+                                )
+                            }
                         }
                     }
                 }
@@ -828,6 +785,10 @@ fun HomeScreen(
 
             // ── Section 4: Mixes to explore ────
             item(key = "home_mixes", contentType = "carousel_section") {
+                val mixesListState = rememberAutoResetLazyListState(
+                    firstItemKey = mixes.firstOrNull()?.title,
+                    refreshTrigger = heroRefreshKey
+                )
                 HomeGroupedSection(
                     title = "Mixes to explore",
                     subtitle = "Familiar favorites, fresh combinations...",
@@ -839,6 +800,7 @@ fun HomeScreen(
                     }
                 ) {
                     LazyRow(
+                        state = mixesListState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -860,130 +822,224 @@ fun HomeScreen(
                 }
             }
 
-            // ── Artist Spotlight Card (Swipeable Top 5 Global Trending Pager) ────
-            item(key = "home_spotlight", contentType = "spotlight") {
-                ArtistSpotlightCard(
-                    artists = activeSpotlightArtists,
-                    onPlayArtistClick = { artist -> onOpenArtistDetail(artist.name, true) },
-                    onViewArtistClick = { artist -> onOpenArtistDetail(artist.name, false) },
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                )
+            // ── Artist Spotlight Card (Swipeable Top 5 Pager) ────
+            if (activeSpotlightArtists.isNotEmpty()) {
+                item(key = "home_spotlight", contentType = "spotlight") {
+                    ArtistSpotlightCard(
+                        artists = activeSpotlightArtists,
+                        onPlayArtistClick = { artist -> onOpenArtistDetail(artist.name, true) },
+                        onViewArtistClick = { artist -> onOpenArtistDetail(artist.name, false) },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                    )
+                }
             }
 
             // ── Section 5: Artists for you ────
-            item(key = "home_artists_for_you", contentType = "carousel_section") {
-                HomeGroupedSection(
-                    title = "Artists for you",
-                    subtitle = "Verified artists • Tap card for profile, tap play for radio queue",
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+            if (homeArtistsForYou.isNotEmpty()) {
+                item(key = "home_artists_for_you", contentType = "carousel_section") {
+                    val artistsListState = rememberAutoResetLazyListState(
+                        firstItemKey = homeArtistsForYou.firstOrNull()?.name,
+                        refreshTrigger = heroRefreshKey
+                    )
+                    HomeGroupedSection(
+                        title = "Artists for you",
+                        subtitle = "Verified artists • Tap card for profile, tap play for radio queue",
+                        shape = RoundedCornerShape(8.dp)
                     ) {
-                        items(homeArtistsForYou, key = { "art_${it.name}" }, contentType = { "artist_card" }) { artist ->
-                            ArtistCircleCard(
-                                artist = artist,
-                                onArtistClick = {
-                                    onOpenArtistDetail(artist.name, false)
-                                },
-                                onPlayRadioClick = {
-                                    onOpenArtistDetail(artist.name, true)
-                                }
-                            )
+                        LazyRow(
+                            state = artistsListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(homeArtistsForYou, key = { "art_${it.name}" }, contentType = { "artist_card" }) { artist ->
+                                ArtistCircleCard(
+                                    artist = artist,
+                                    onArtistClick = {
+                                        onOpenArtistDetail(artist.name, false)
+                                    },
+                                    onPlayRadioClick = {
+                                        onOpenArtistDetail(artist.name, true)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // ── Section 5.5: Songs by Followed Artists (Only visible when following >= 1 artist) ────
+            // ── Section 5.5: Songs by Followed Artists (Pure #121212 3-row horizontal snap grid) ────
             if (followedArtists.isNotEmpty() && followedArtistsTracks.isNotEmpty()) {
                 item(key = "home_followed_artists_songs", contentType = "followed_artists_section") {
-                    HomeGroupedSection(
-                        title = "Songs by Followed Artists",
-                        subtitle = "Fresh picks from artists you follow",
-                        shape = RoundedCornerShape(8.dp),
-                        showShuffleIcon = true,
-                        showPlayAll = true,
-                        onShuffleClick = { onPlayTracks(followedArtistsTracks, true) },
-                        onPlayAllClick = { onPlayTracks(followedArtistsTracks, false) }
+                    val configuration = LocalConfiguration.current
+                    val columnWidth = (configuration.screenWidthDp.dp * 0.84f).coerceIn(280.dp, 360.dp)
+                    val columns = remember(followedArtistsTracks) {
+                        val capped = followedArtistsTracks.take(12)
+                        val usable = if (capped.size >= 3) (capped.size / 3) * 3 else capped.size
+                        capped.take(usable).chunked(3)
+                    }
+                    val followedListState = rememberAutoResetLazyListState(
+                        firstItemKey = "${columns.firstOrNull()?.firstOrNull()?.id}_${followedArtistsTracks.size}",
+                        refreshTrigger = heroRefreshKey
+                    )
+                    val snapFling = rememberSnapFlingBehavior(lazyListState = followedListState)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF121212))
+                            .padding(top = 16.dp, bottom = 18.dp)
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            val displayFollowedTracks = followedArtistsTracks.take(6)
-                            displayFollowedTracks.forEachIndexed { idx, track ->
-                                val isCurrent = currentTrack?.id == track.id
-                                val rowShape = when {
-                                    displayFollowedTracks.size == 1 -> RoundedCornerShape(18.dp)
-                                    idx == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-                                    idx == displayFollowedTracks.lastIndex -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
-                                    else -> RoundedCornerShape(6.dp)
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(rowShape)
-                                        .background(Color(0xFF18181C))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Songs by Followed Artists",
+                                    color = PureWhite,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.3).sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Fresh picks from artists you follow",
+                                    color = Color(0xFF8E8E8E),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF1C1C1C))
+                                    .bouncyClickable(pressedScale = 0.88f) {
+                                        VybeHaptics.click(context)
+                                        onPlayTracks(followedArtistsTracks, true)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = "Shuffle followed artists",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        LazyRow(
+                            state = followedListState,
+                            flingBehavior = snapFling,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds(),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(
+                                items = columns,
+                                key = { col -> "fa_col_${col.firstOrNull()?.id ?: col.hashCode()}" },
+                                contentType = { "followed_artists_col" }
+                            ) { columnTracks ->
+                                Column(
+                                    modifier = Modifier.width(columnWidth),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .bouncyClickable(pressedScale = 0.98f) {
-                                                onTrackClick(track, followedArtistsTracks)
-                                            },
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        VybeTrackArtwork(
-                                            track = track,
-                                            modifier = Modifier.size(48.dp),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = track.title,
-                                                color = if (isCurrent) Color(track.defaultDominantColorHex) else Color.White,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = track.artist,
-                                                color = Color(0xFF9A9AA0),
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                    columnTracks.forEach { track ->
+                                        val isCurrent = currentTrack?.id == track.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .bouncyClickable(pressedScale = 0.98f) {
+                                                        VybeHaptics.click(context)
+                                                        onTrackClick(track, followedArtistsTracks)
+                                                    },
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                VybeTrackArtwork(
+                                                    track = track,
+                                                    modifier = Modifier.size(54.dp),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    targetSizePx = 160
+                                                )
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 6.dp)
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            text = track.title,
+                                                            color = PureWhite,
+                                                            fontSize = 15.sp,
+                                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (isCurrent) {
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            MiniEqualizerBars(isPlaying = isPlaying, modifier = Modifier.size(14.dp))
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = track.artist,
+                                                        color = Color(0xFF8E8E8E),
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .bouncyClickable(pressedScale = 0.88f) {
+                                                        VybeHaptics.click(context)
+                                                        onTrackOptionClick(track)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.MoreVert,
+                                                    contentDescription = "Options",
+                                                    tint = Color(0xFFB3B3B3),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF242428))
-                                            .bouncyClickable(pressedScale = 0.88f) {
-                                                onTrackOptionClick(track)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = androidx.compose.material.icons.Icons.Default.MoreVert,
-                                            contentDescription = "Options",
-                                            tint = Color(0xFF9A9AA0),
-                                            modifier = Modifier.size(18.dp)
-                                        )
                                     }
                                 }
                             }
@@ -994,6 +1050,10 @@ fun HomeScreen(
 
             // ── Section 6: Trending today ────
             item(key = "home_trending", contentType = "carousel_section") {
+                val trendingListState = rememberAutoResetLazyListState(
+                    firstItemKey = trendingTodayTracks.firstOrNull()?.id,
+                    refreshTrigger = heroRefreshKey
+                )
                 HomeGroupedSection(
                     title = "Trending today",
                     subtitle = "Most played tracks worldwide right now",
@@ -1004,6 +1064,7 @@ fun HomeScreen(
                     onPlayAllClick = { onPlayTracks(trendingTodayTracks, false) }
                 ) {
                     LazyRow(
+                        state = trendingListState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1026,6 +1087,10 @@ fun HomeScreen(
             // ── Section 7: Favorites to revisit ────
             if (favoriteTracks.isNotEmpty()) {
                 item(key = "home_favorites", contentType = "carousel_section") {
+                    val favoritesListState = rememberAutoResetLazyListState(
+                        firstItemKey = favoriteTracks.firstOrNull()?.id,
+                        refreshTrigger = heroRefreshKey
+                    )
                     val favCountText = if (likedTracks.isNotEmpty()) "${likedTracks.size}" else "${favoriteTrackIds.size}"
                     HomeGroupedSection(
                         title = "Favorites to revisit",
@@ -1035,6 +1100,7 @@ fun HomeScreen(
                         onPlayAllClick = { onPlayTracks(favoriteTracks, false) }
                     ) {
                         LazyRow(
+                            state = favoritesListState,
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -1057,6 +1123,10 @@ fun HomeScreen(
 
             // ── Section 8: Albums for you ────
             item(key = "home_albums", contentType = "carousel_section") {
+                val albumsListState = rememberAutoResetLazyListState(
+                    firstItemKey = albums.firstOrNull()?.title,
+                    refreshTrigger = heroRefreshKey
+                )
                 HomeGroupedSection(
                     title = "Albums for you",
                     subtitle = "Original Master Studio Artwork",
@@ -1065,6 +1135,7 @@ fun HomeScreen(
                     onMoreClick = { showMoreAlbumsSheet = true }
                 ) {
                     LazyRow(
+                        state = albumsListState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1085,6 +1156,10 @@ fun HomeScreen(
 
             // ── Section 9: New releases (Bottom-most Container: top 8.dp, bottom 26.dp) ────
             item(key = "home_new_releases", contentType = "carousel_section") {
+                val newReleasesListState = rememberAutoResetLazyListState(
+                    firstItemKey = newReleasesTracks.firstOrNull()?.id,
+                    refreshTrigger = heroRefreshKey
+                )
                 HomeGroupedSection(
                     title = "New releases",
                     subtitle = "Fresh drops and new albums",
@@ -1093,6 +1168,7 @@ fun HomeScreen(
                     onPlayAllClick = { onPlayTracks(newReleasesTracks, false) }
                 ) {
                     LazyRow(
+                        state = newReleasesListState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1151,10 +1227,11 @@ fun HomeScreen(
         }
         } // end PullToRefreshBox
 
-        // ── Single Source-of-Truth Crystal-Clear Zero-Blur Header ──
+        // ── Single Source-of-Truth Crystal Glass Header ──
         VybeCrystalHeader(
             title = "Home",
-            titleAlpha = titleAlpha,
+            isScrolled = isHeaderScrolled,
+            hazeState = crystalHazeState,
             onSearchClick = onSearchClick,
             onProfileClick = onProfileClick,
             userPhotoUrl = userPhotoUrl,
@@ -1168,6 +1245,7 @@ fun HomeScreen(
             onDismissRequest = { showMoreAlbumsSheet = false },
             sheetState = albumSheetState,
             containerColor = Color(0xFF141414),
+            tonalElevation = 0.dp,
             scrimColor = Color.Black.copy(alpha = 0.65f),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = {
@@ -1234,6 +1312,57 @@ fun HomeScreen(
     }
 }
 
+// ── Auto-Reset Horizontal Carousel State Helper ─────────────────────────────
+
+@Composable
+private fun rememberAutoResetLazyListState(
+    firstItemKey: Any?,
+    refreshTrigger: Any? = Unit
+): LazyListState {
+    val listState = rememberLazyListState()
+    var hasUserManuallyScrolled by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                hasUserManuallyScrolled = true
+            }
+        }
+    }
+
+    LaunchedEffect(refreshTrigger) {
+        hasUserManuallyScrolled = false
+        withFrameNanos { }
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0, 0)
+        }
+    }
+
+    LaunchedEffect(firstItemKey) {
+        if (!hasUserManuallyScrolled) {
+            withFrameNanos { }
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                listState.scrollToItem(0, 0)
+            }
+        }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Pair(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }.collect { (index, offset) ->
+            if (!hasUserManuallyScrolled && (index > 0 || offset > 0)) {
+                withFrameNanos { }
+                if (!hasUserManuallyScrolled && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+                    listState.scrollToItem(0, 0)
+                }
+            }
+        }
+    }
+
+    return listState
+}
+
 // ── Grouped Container Surface ────────────────────────────────────────────────
 
 @Composable
@@ -1241,7 +1370,7 @@ private fun HomeGroupedSection(
     title: String,
     subtitle: String,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp),
-    containerColor: Color = Color(0xFF121214),
+    containerColor: Color = Color(0xFF121212),
     onShuffleClick: (() -> Unit)? = null,
     onPlayAllClick: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
@@ -1249,15 +1378,23 @@ private fun HomeGroupedSection(
     showPlayAll: Boolean = false,
     showShufflePill: Boolean = false,
     showMorePill: Boolean = false,
+    singleLineMarquee: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .clip(shape)
-            .background(containerColor)
+            .then(
+                if (containerColor != Color.Transparent) {
+                    Modifier
+                        .padding(horizontal = 12.dp)
+                        .clip(shape)
+                        .background(containerColor)
+                } else {
+                    Modifier
+                }
+            )
             .padding(top = 16.dp, bottom = 18.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1271,6 +1408,7 @@ private fun HomeGroupedSection(
                 showPlayAll = showPlayAll,
                 showShufflePill = showShufflePill,
                 showMorePill = showMorePill,
+                singleLineMarquee = singleLineMarquee,
                 modifier = Modifier.padding(bottom = 12.dp)
             )
             content()
@@ -1292,7 +1430,7 @@ private fun VybeFlowHeroCard(
             .fillMaxWidth()
             .height(245.dp)
             .clip(shape)
-            .background(Color(0xFF121214))
+            .background(Color(0xFF121212))
     ) {
         // 1. Atmospheric, rich artwork backdrop (clearly visible & moody)
         AsyncImage(
@@ -1440,6 +1578,7 @@ private fun SectionHeader(
     showPlayAll: Boolean = false,
     showShufflePill: Boolean = false,
     showMorePill: Boolean = false,
+    singleLineMarquee: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1461,7 +1600,11 @@ private fun SectionHeader(
                     fontSize = 20.sp,
                     letterSpacing = (-0.3).sp,
                     color = PureWhite
-                )
+                ),
+                maxLines = 1,
+                softWrap = false,
+                overflow = if (singleLineMarquee) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = if (singleLineMarquee) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -1487,7 +1630,7 @@ private fun SectionHeader(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1E1E22))
+                        .background(Color(0xFF1C1C1C))
                         .bouncyClickable(pressedScale = 0.88f) { onShuffleClick?.invoke() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1506,7 +1649,7 @@ private fun SectionHeader(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1E1E22))
+                        .background(Color(0xFF1C1C1C))
                         .bouncyClickable(pressedScale = 0.90f) { onPlayAllClick?.invoke() }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
@@ -1537,7 +1680,7 @@ private fun SectionHeader(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1E1E22))
+                        .background(Color(0xFF1C1C1C))
                         .bouncyClickable(pressedScale = 0.90f) { onShuffleClick?.invoke() }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
@@ -1568,7 +1711,7 @@ private fun SectionHeader(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1E1E22))
+                        .background(Color(0xFF1C1C1C))
                         .bouncyClickable(pressedScale = 0.90f) { onMoreClick?.invoke() }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
@@ -1608,13 +1751,18 @@ private fun EditorialCard(
     isPlaying: Boolean = false,
     onClick: () -> Unit,
     onPlayOverlayClick: (() -> Unit)? = null,
+    onOptionClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     fixedWidth: androidx.compose.ui.unit.Dp? = 156.dp
 ) {
+    val cardContext = LocalContext.current
     Column(
         modifier = modifier
             .then(if (fixedWidth != null) Modifier.width(fixedWidth) else Modifier.fillMaxWidth())
-            .bouncyClickable(pressedScale = 0.96f, onClick = onClick)
+            .bouncyClickable(pressedScale = 0.96f) {
+                VybeHaptics.click(cardContext)
+                onClick()
+            }
     ) {
         // Rounded square artwork (13.dp corners, zero borders)
         Box(
@@ -1627,7 +1775,7 @@ private fun EditorialCard(
                     spotColor = Color.Black
                 )
                 .clip(RoundedCornerShape(13.dp))
-                .background(Color(0xFF18181A))
+                .background(Color(0xFF161616))
         ) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
@@ -1655,6 +1803,30 @@ private fun EditorialCard(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.3.sp
+                    )
+                }
+            }
+
+            // Optional top-right circular 3-dots menu button (28.dp)
+            if (onOptionClick != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .align(Alignment.TopEnd)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .bouncyClickable(pressedScale = 0.85f) {
+                            VybeHaptics.click(cardContext)
+                            onOptionClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options",
+                        tint = PureWhite,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

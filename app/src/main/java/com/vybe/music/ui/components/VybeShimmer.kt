@@ -61,9 +61,9 @@ fun Modifier.vybeShimmer(
     )
 
     val shimmerColors = listOf(
-        Color(0xFF121214),
-        Color(0xFF1F1F23),
-        Color(0xFF121214)
+        Color(0xFF121212),
+        Color(0xFF1E1E1E),
+        Color(0xFF121212)
     )
 
     val brush = Brush.linearGradient(
@@ -184,7 +184,7 @@ fun HomeScreenSkeleton(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
-                    .background(Color(0xFF121214))
+                    .background(Color(0xFF121212))
                     .padding(20.dp)
             ) {
                 Column(
@@ -257,7 +257,7 @@ fun HomeScreenSkeleton(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF121214))
+                    .background(Color(0xFF121212))
                     .padding(top = 16.dp, bottom = 18.dp)
             ) {
                 Column(
@@ -324,7 +324,7 @@ private fun ShimmerGroupedSection(
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .clip(shape)
-            .background(Color(0xFF121214))
+            .background(Color(0xFF121212))
             .padding(top = 16.dp, bottom = 18.dp)
     ) {
         Column(

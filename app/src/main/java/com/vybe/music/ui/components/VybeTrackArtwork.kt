@@ -40,7 +40,8 @@ fun VybeTrackArtwork(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(12.dp),
     contentDescription: String? = track.title,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    targetSizePx: Int? = null
 ) {
     val context = LocalContext.current
 
@@ -85,6 +86,7 @@ fun VybeTrackArtwork(
         SubcomposeAsyncImage(
             model = ImageRequest.Builder(context)
                 .data(effectiveModel)
+                .apply { if (targetSizePx != null) size(targetSizePx) }
                 .crossfade(180)
                 .build(),
             contentDescription = contentDescription,

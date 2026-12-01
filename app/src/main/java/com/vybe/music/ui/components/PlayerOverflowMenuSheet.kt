@@ -93,6 +93,7 @@ import com.vybe.music.model.AudioTrackFormatInfo
 import com.vybe.music.model.CustomPlaylist
 import com.vybe.music.model.Track
 import com.vybe.music.utils.TrackUtils
+import com.vybe.music.utils.VybeHaptics
 import com.vybe.music.viewmodel.PlayerViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -127,6 +128,7 @@ fun PlayerOverflowMenuSheet(
     onOpenAudioSpecs: () -> Unit = {},
     playlistContextId: String? = null,
     playlistContextTitle: String? = null,
+    onRemoveFromHistory: (() -> Unit)? = null,
     onNavigateToArtist: ((String) -> Unit)? = null,
     onNavigateToAlbum: ((String) -> Unit)? = null
 ) {
@@ -145,6 +147,7 @@ fun PlayerOverflowMenuSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = Color(0xFF0A0A0A),
+        tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.70f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
@@ -253,7 +256,9 @@ fun PlayerOverflowMenuSheet(
                 ) {
                     val cleanArtist = TrackUtils.extractPrimaryArtist(track.artist)
                     val albumName = if (track.album.isNotBlank()) track.album else track.title
-                    val totalItems = if (playlistContextId != null) 7 else 6
+                    val totalItems = 6 +
+                        (if (playlistContextId != null) 1 else 0) +
+                        (if (onRemoveFromHistory != null) 1 else 0)
 
                     // 1. Genre: {trackGenre}
                     ActionListRow(
@@ -345,16 +350,32 @@ fun PlayerOverflowMenuSheet(
                         }
                     )
 
+                    var nextIndex = 6
                     // 7. Remove from playlist (when in custom user playlist context)
                     if (playlistContextId != null) {
                         ActionListRow(
-                            index = 6,
+                            index = nextIndex++,
                             total = totalItems,
                             icon = Icons.Default.DeleteOutline,
                             label = "Remove from playlist",
                             isDestructive = true,
                             onClick = {
                                 viewModel.removeTrackFromPlaylist(playlistContextId, track.id)
+                                onDismiss()
+                            }
+                        )
+                    }
+
+                    // 8. Remove from history (when track exists in listening history)
+                    if (onRemoveFromHistory != null) {
+                        ActionListRow(
+                            index = nextIndex++,
+                            total = totalItems,
+                            icon = Icons.Default.DeleteOutline,
+                            label = "Remove from history",
+                            isDestructive = true,
+                            onClick = {
+                                onRemoveFromHistory()
                                 onDismiss()
                             }
                         )
@@ -375,11 +396,15 @@ private fun QuickActionCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xFF141414))
-            .bouncyClickable(pressedScale = 0.94f, onClick = onClick)
+            .bouncyClickable(pressedScale = 0.94f) {
+                VybeHaptics.click(context)
+                onClick()
+            }
             .padding(vertical = 14.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -416,12 +441,16 @@ private fun ActionListRow(
     isDestructive: Boolean = false,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(getMenuCardShape(index, total))
             .background(Color(0xFF141414))
-            .bouncyClickable(pressedScale = 0.97f, onClick = onClick)
+            .bouncyClickable(pressedScale = 0.97f) {
+                if (isDestructive) VybeHaptics.confirm(context) else VybeHaptics.tick(context)
+                onClick()
+            }
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(
@@ -491,6 +520,7 @@ fun AddToPlaylistSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = Color(0xFF0A0A0A),
+        tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.70f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
@@ -768,7 +798,7 @@ private fun PlaylistSelectRow(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF242428))
+                        .background(Color(0xFF242424))
                 )
             }
         }
@@ -912,7 +942,7 @@ fun SleepTimerDialog(
                     Text(
                         text = "Active: %02d:%02d remaining".format(m, s),
                         fontSize = 13.sp,
-                        color = Color(0xFF4CAF50),
+                        color = Color.White,
                         fontWeight = FontWeight.Medium
                     )
                 }

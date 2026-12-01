@@ -44,6 +44,7 @@ import com.vybe.music.data.PlaybackStats
 import com.vybe.music.data.SyncStatus
 import com.vybe.music.data.UpdateDownloadState
 import com.vybe.music.data.UserSessionManager
+import com.vybe.music.data.audio.QueuePreloader
 import com.vybe.music.data.audio.VideoCandidate
 import com.vybe.music.data.audio.VideoQualityStream
 import com.vybe.music.data.audio.VideoStreamResult
@@ -76,6 +77,9 @@ import com.vybe.music.utils.PaletteUtils
 import com.vybe.music.utils.TrackUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -372,18 +376,55 @@ class PlayerViewModel @JvmOverloads constructor(
     val top5DailyTracks: StateFlow<List<Track>> = _top5DailyTracks.asStateFlow()
 
     private val _spotlightArtists = MutableStateFlow<List<ArtistSummary>>(
-        localMusicStorage.getCachedSpotlightArtists() ?: ArtistRepository.getInitialSpotlightArtists()
+        localMusicStorage.getLockedSpotlightState().summary?.takeIf {
+            com.vybe.music.data.TasteProfileManager.isAllowedSpotlightScript(it.name)
+        }?.let { listOf(it) }
+            ?: localMusicStorage.getCachedSpotlightArtists()
+            ?: ArtistRepository.getInitialSpotlightArtists()
     )
     val spotlightArtists: StateFlow<List<ArtistSummary>> = _spotlightArtists.asStateFlow()
 
-    private val _quickPicks = MutableStateFlow<List<Track>>(emptyList())
+    private val _vybeFlowPosterUrl = MutableStateFlow(
+        localMusicStorage.getLockedVybeFlowPoster()?.url?.takeIf {
+            com.vybe.music.data.SmartRecommendationEngine.isValidHeroArtwork(it)
+        }.orEmpty()
+    )
+    val vybeFlowPosterUrl: StateFlow<String> = _vybeFlowPosterUrl.asStateFlow()
+
+    private val _quickPicks = MutableStateFlow<List<Track>>(
+        localMusicStorage.getCachedQuickPicksV2() ?: emptyList()
+    )
     val quickPicks: StateFlow<List<Track>> = _quickPicks.asStateFlow()
 
-    private val _freshFinds = MutableStateFlow<List<Track>>(emptyList())
+    private val _freshFinds = MutableStateFlow<List<Track>>(
+        run {
+            val cached = localMusicStorage.getCachedFreshFindsV2().orEmpty()
+            if (cached.isEmpty()) emptyList() else {
+                val exclusions = com.vybe.music.data.SmartRecommendationEngine.buildKnownTrackExclusions(
+                    storage = localMusicStorage,
+                    likedTracks = _likedTracks.value,
+                    customPlaylistTracks = _customPlaylists.value.flatMap { it.tracks },
+                    downloadedTracks = localMusicStorage.getDownloadedTracks(),
+                    historyTracks = _playbackStats.value.recentTracks
+                )
+                cached.filter { !com.vybe.music.data.SmartRecommendationEngine.isExcludedTrack(it, exclusions) }
+            }
+        }
+    )
     val freshFinds: StateFlow<List<Track>> = _freshFinds.asStateFlow()
 
+    private val _personalizedTopArtists = MutableStateFlow<List<String>>(
+        com.vybe.music.data.TasteProfileManager.computeUnifiedTopArtists(
+            storage = localMusicStorage,
+            likedTracks = _likedTracks.value,
+            followedArtists = _followedArtists.value,
+            playlistTracks = _customPlaylists.value.flatMap { it.tracks }
+        )
+    )
+    val personalizedTopArtists: StateFlow<List<String>> = _personalizedTopArtists.asStateFlow()
+
     private val _selectedArtist = MutableStateFlow(
-        localMusicStorage.getUserTasteProfile().topArtists.firstOrNull() ?: "Arijit Singh"
+        _personalizedTopArtists.value.firstOrNull() ?: ""
     )
     val selectedArtist: StateFlow<String> = _selectedArtist.asStateFlow()
 
@@ -461,6 +502,7 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private var progressJob: Job? = null
     private var playJob: Job? = null
+    private var volumeFadeJob: Job? = null
     private var videoSwitchJob: Job? = null  // Tracks background video extraction so it can be cancelled on track skip
     private var originalQueue: List<Track> = emptyList()
     private var isSwitchingStreamMode = false
@@ -473,6 +515,8 @@ class PlayerViewModel @JvmOverloads constructor(
     private var lastProgressSampleTime = 0L
     private var lastVideoSyncTime = 0L
     private var isFetchingUpcoming = false
+    private var fetchUpcomingJob: Job? = null
+    private val playbackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val playedTrackIdsInSession = mutableSetOf<String>()
     private var pendingSeekPositionMs: Long? = null
     private var seekRequestTimestamp: Long = 0L
@@ -484,8 +528,8 @@ class PlayerViewModel @JvmOverloads constructor(
         loadGlobalTop5Daily(forceRefresh = false)
         loadSpotlightArtists(forceRefresh = false)
         loadTrendingTracks()
-        generatePersonalizedFeed()
         loadAlbumsForYou(forceRefresh = false)
+        refreshVybeFlowPoster(forceRotate = false)
         observeSearchQuery()
 
         // Observe local audio refresh triggers (e.g. after background download export)
@@ -570,9 +614,17 @@ class PlayerViewModel @JvmOverloads constructor(
                 storage = localMusicStorage,
                 likedTracks = _likedTracks.value,
                 followedArtists = _followedArtists.value,
-                selectedGenres = _selectedGenres.value
+                selectedGenres = _selectedGenres.value,
+                stats = _playbackStats.value,
+                playlistTracks = _customPlaylists.value.flatMap { it.tracks },
+                selectedArtists = _selectedArtists.value
             )
-            refreshHomeSmartRecommendations()
+            val rec = com.vybe.music.data.SmartRecommendationEngine.loadHomeRecommendations(
+                storage = localMusicStorage,
+                musicRepository = musicRepository
+            )
+            _homeSmartRecommendation.value = rec
+            generatePersonalizedFeed()
         }
 
         if (com.vybe.music.data.repository.LocalAudioRepository.hasAudioPermission(getApplication())) {
@@ -650,13 +702,27 @@ class PlayerViewModel @JvmOverloads constructor(
             .build()
 
         // STRICTLY reject preview and expired URLs! Never pass audio-ssl.itunes.apple.com or expired googlevideo URLs to ExoPlayer
-        val hasRealMediaUri = track.mediaUri.isNotBlank() &&
-            !YouTubeAudioExtractor.isPreviewUrl(track.mediaUri) &&
-            !YouTubeAudioExtractor.isGoogleVideoUrlExpired(track.mediaUri) &&
-            !track.mediaUri.startsWith("vybe://")
+        val memStreamUrl = if (!track.isLocal) YouTubeAudioExtractor.getCachedStreamUrl(track.id) else null
+        val knownStreamUrl = track.mediaUri.takeIf { it.isNotBlank() && !it.startsWith("vybe://") } ?: memStreamUrl
+        val diskCacheEntry = if (!track.isLocal) {
+            VybeMediaCache.findBestCachedEntry(getApplication(), track.id, streamUrl = knownStreamUrl)
+        } else null
 
+        val rawCandidateUri = when {
+            track.mediaUri.isNotBlank() &&
+                !YouTubeAudioExtractor.isPreviewUrl(track.mediaUri) &&
+                !YouTubeAudioExtractor.isGoogleVideoUrlExpired(track.mediaUri) &&
+                !track.mediaUri.startsWith("vybe://") -> track.mediaUri
+            !memStreamUrl.isNullOrBlank() &&
+                !YouTubeAudioExtractor.isPreviewUrl(memStreamUrl) &&
+                !YouTubeAudioExtractor.isGoogleVideoUrlExpired(memStreamUrl) -> memStreamUrl
+            diskCacheEntry?.isComplete == true -> "https://vybe.cached/${track.id}"
+            else -> ""
+        }
+
+        val hasRealMediaUri = rawCandidateUri.isNotBlank()
         val uriString = if (hasRealMediaUri) {
-            track.mediaUri
+            rawCandidateUri
         } else {
             "vybe://unresolved/${track.id}"
         }
@@ -666,15 +732,79 @@ class PlayerViewModel @JvmOverloads constructor(
             .setUri(uriString)
             .setMediaMetadata(metadata)
 
-        // Only attach customCacheKey when we have a valid, playable stream URI
-        // Attaching it to dummy vybe:// URIs causes SimpleCache to read corrupt partial spans!
+        // Attach deterministic customCacheKey whenever track is cached or has a real network stream URI
         if (hasRealMediaUri && !track.isLocal && !uriString.startsWith("file:") && !uriString.startsWith("content:")) {
-            val itag = YouTubeAudioExtractor.getCachedTrackItag(track.id)
-            val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(track.id, itag)
+            val cacheKey = if (diskCacheEntry != null && uriString.startsWith("https://vybe.cached/")) {
+                diskCacheEntry.cacheKey
+            } else {
+                val itag = YouTubeAudioExtractor.getCachedTrackItag(track.id)
+                YouTubeAudioExtractor.getCacheKeyForTrack(track.id, itag, uriString)
+            }
             builder.setCustomCacheKey(cacheKey)
         }
 
         return builder.build()
+    }
+
+    private fun fadeInVolume(controller: MediaController, durationMs: Long = 80L) {
+        volumeFadeJob?.cancel()
+        volumeFadeJob = viewModelScope.launch(Dispatchers.Main) {
+            try {
+                val steps = 5
+                val stepDelay = (durationMs / steps).coerceAtLeast(10L)
+                controller.volume = 0.08f
+                for (i in 1..steps) {
+                    delay(stepDelay)
+                    controller.volume = (0.08f + (0.92f * i / steps)).coerceIn(0.08f, 1f)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { controller.volume = 1f } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun fadeOutAndPause(controller: MediaController, durationMs: Long = 75L) {
+        volumeFadeJob?.cancel()
+        volumeFadeJob = viewModelScope.launch(Dispatchers.Main) {
+            try {
+                val steps = 5
+                val stepDelay = (durationMs / steps).coerceAtLeast(10L)
+                for (i in steps - 1 downTo 1) {
+                    controller.volume = (i.toFloat() / steps).coerceIn(0.06f, 1f)
+                    delay(stepDelay)
+                }
+                controller.pause()
+            } catch (_: Exception) {
+                try { controller.pause() } catch (_: Exception) {}
+            } finally {
+                // Always restore full volume so external resume / next track never plays muted
+                try { controller.volume = 1f } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun formatForCachedItag(itag: Int): AudioTrackFormatInfo {
+        return when (itag) {
+            141 -> AudioTrackFormatInfo("AAC", 320, 44100, 2, "AAC • 320 kbps • 44.1 kHz")
+            251 -> AudioTrackFormatInfo("Opus", 160, 48000, 2, "Opus • 160 kbps • 48 kHz")
+            18 -> AudioTrackFormatInfo("AAC", 128, 44100, 2, "AAC • 128 kbps • 44.1 kHz")
+            else -> AudioTrackFormatInfo("AAC", 256, 44100, 2, "AAC • 256 kbps • 44.1 kHz")
+        }
+    }
+
+    private fun scheduleNextTrackPreload(activeTrackId: String?) {
+        if (activeTrackId.isNullOrBlank()) return
+        if (_repeatMode.value == RepeatMode.ONE) return
+        val list = _queue.value
+        if (list.isEmpty()) return
+        val idx = list.indexOfFirst { it.id == activeTrackId }
+        val nextTrack = when {
+            idx in 0 until list.lastIndex -> list[idx + 1]
+            idx == list.lastIndex && _repeatMode.value == RepeatMode.ALL && list.size > 1 -> list.first()
+            else -> null
+        } ?: return
+        QueuePreloader.schedulePreload(getApplication(), nextTrack, _streamingQuality.value)
     }
 
     private fun syncPlayerPlaybackState(player: Player) {
@@ -696,9 +826,12 @@ class PlayerViewModel @JvmOverloads constructor(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncPlayerPlaybackState(controller)
                 if (isPlaying || controller.playWhenReady) {
-                    controller.volume = 1f
                     startProgressTracker()
+                    if (isPlaying && controller.playbackState == Player.STATE_READY) {
+                        scheduleNextTrackPreload(controller.currentMediaItem?.mediaId)
+                    }
                 } else {
+                    QueuePreloader.cancelPreload("paused")
                     flushPendingListeningTime()
                     progressJob?.cancel()
                 }
@@ -707,7 +840,6 @@ class PlayerViewModel @JvmOverloads constructor(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 syncPlayerPlaybackState(controller)
                 if (playWhenReady) {
-                    controller.volume = 1f
                     startProgressTracker()
                 }
             }
@@ -729,7 +861,9 @@ class PlayerViewModel @JvmOverloads constructor(
                     }
                     Player.STATE_READY -> {
                         isLoadingNewTrack = false
-                        controller.volume = 1f
+                        if (controller.playWhenReady) {
+                            fadeInVolume(controller, 80L)
+                        }
                         _isBuffering.value = false
                         val curItem = controller.currentMediaItem
                         val host = curItem?.localConfiguration?.uri?.host ?: "unknown"
@@ -737,6 +871,9 @@ class PlayerViewModel @JvmOverloads constructor(
                             "VybePlayback",
                             "VM STATE_READY id=${curItem?.mediaId} host=$host playWhenReady=${controller.playWhenReady} suppression=${controller.playbackSuppressionReason} isPlaying=${controller.isPlaying}"
                         )
+                        if (controller.isPlaying || controller.playWhenReady) {
+                            scheduleNextTrackPreload(curItem?.mediaId)
+                        }
                         if (_isVideoMode.value) {
                             _isVideoLoading.value = false
                             _isVideoSynced.value = true
@@ -782,12 +919,17 @@ class PlayerViewModel @JvmOverloads constructor(
                                     controller.seekToNextMediaItem()
                                     controller.play()
                                 } else {
-                                    ensureUpcomingQueue(controller)
-                                    if (controller.hasNextMediaItem()) {
-                                        controller.seekToNextMediaItem()
-                                        controller.play()
-                                    } else {
-                                        _isPlaying.value = false
+                                    val endedTrackId = _currentTrack.value?.id
+                                    viewModelScope.launch {
+                                        _isBuffering.value = true
+                                        val appended = ensureUpcomingQueueAndAwait(controller)
+                                        _isBuffering.value = false
+                                        if (appended && controller.hasNextMediaItem() && _currentTrack.value?.id == endedTrackId) {
+                                            controller.seekToNextMediaItem()
+                                            controller.play()
+                                        } else if (!controller.hasNextMediaItem() && _currentTrack.value?.id == endedTrackId) {
+                                            _isPlaying.value = false
+                                        }
                                     }
                                 }
                             }
@@ -933,22 +1075,29 @@ class PlayerViewModel @JvmOverloads constructor(
                 if (isOffline) {
                     Log.d("PlayerViewModel", "Next track is offline downloaded: ${current.title}")
                 } else if (!wasInVideoMode) {
+                        val transitionGen = playbackGeneration.incrementAndGet()
                         playJob?.cancel()
                         playJob = viewModelScope.launch {
                             try {
-                                val isFullyCached = VybeMediaCache.isTrackFullyCached(getApplication(), current.id)
+                                val knownUrl = current.mediaUri.takeIf { it.isNotBlank() && !it.startsWith("vybe://") }
+                                    ?: YouTubeAudioExtractor.getCachedStreamUrl(current.id)
+                                val isFullyCached = VybeMediaCache.findBestCachedEntry(
+                                    getApplication(),
+                                    current.id,
+                                    streamUrl = knownUrl
+                                )?.isComplete == true
                                 val hasValidUrl = current.mediaUri.isNotBlank() && !YouTubeAudioExtractor.isPreviewUrl(current.mediaUri) && (YouTubeAudioExtractor.getCachedStreamUrl(current.id) != null || isFullyCached)
                                 if (!hasValidUrl) {
                                     _isBuffering.value = true
                                 }
                                 val fullAudioUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value)
-                                if (!isActive || _currentTrack.value?.id != current.id) return@launch
+                                if (!isActive || playbackGeneration.get() != transitionGen || _currentTrack.value?.id != current.id) return@launch
 
                                 YouTubeAudioExtractor.getCachedTrackFormat(current.id)?.let {
                                     _currentAudioFormat.value = it
                                 }
                                 if (!fullAudioUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(fullAudioUrl)) {
-                                    if (!isActive || _currentTrack.value?.id != current.id) return@launch
+                                    if (!isActive || playbackGeneration.get() != transitionGen || _currentTrack.value?.id != current.id) return@launch
 
                                     val properDuration = if (current.durationMs > 45000L) current.durationMs else 210000L
                                     val upgradedTrack = current.copy(mediaUri = fullAudioUrl, durationMs = properDuration)
@@ -956,7 +1105,7 @@ class PlayerViewModel @JvmOverloads constructor(
                                     _durationMs.value = properDuration
                                     _queue.value = _queue.value.map { if (it.id == current.id) upgradedTrack else it }
                                     val ctrl = mediaController
-                                    if (ctrl != null && ctrl.currentMediaItem?.mediaId == current.id && _currentTrack.value?.id == current.id) {
+                                    if (ctrl != null && playbackGeneration.get() == transitionGen && ctrl.currentMediaItem?.mediaId == current.id && _currentTrack.value?.id == current.id) {
                                         val currentPos = ctrl.currentPosition
                                         val isPlaying = ctrl.isPlaying
                                         val currentIdx = ctrl.currentMediaItemIndex
@@ -1001,20 +1150,55 @@ class PlayerViewModel @JvmOverloads constructor(
         }
 
     private fun ensureUpcomingQueue(controller: MediaController) {
-        if (isFetchingUpcoming) return
         if (_repeatMode.value == RepeatMode.ONE) return
+        if (fetchUpcomingJob?.isActive == true) return
 
         isFetchingUpcoming = true
-        viewModelScope.launch(Dispatchers.IO) {
+        fetchUpcomingJob = viewModelScope.launch {
             try {
-                val currentQueue = _queue.value
-                val existingIds = (currentQueue.map { it.id } + playedTrackIdsInSession).toMutableSet()
-                val existingTitles = currentQueue.map { it.title.lowercase().trim() }.toMutableSet()
+                fetchAndAppendUpcomingTracks(controller)
+            } finally {
+                isFetchingUpcoming = false
+            }
+        }
+    }
 
+    private suspend fun ensureUpcomingQueueAndAwait(controller: MediaController): Boolean {
+        if (_repeatMode.value == RepeatMode.ONE) return false
+        val activeJob = fetchUpcomingJob
+        if (activeJob != null && activeJob.isActive) {
+            activeJob.join()
+            return controller.hasNextMediaItem()
+        }
+
+        isFetchingUpcoming = true
+        val job = viewModelScope.launch {
+            try {
+                fetchAndAppendUpcomingTracks(controller)
+            } finally {
+                isFetchingUpcoming = false
+            }
+        }
+        fetchUpcomingJob = job
+        job.join()
+        return controller.hasNextMediaItem()
+    }
+
+    private suspend fun fetchAndAppendUpcomingTracks(controller: MediaController) {
+        try {
+            val queueSnapshot = _queue.value
+            val currentSnapshot = _currentTrack.value
+            val anchorTrackId = currentSnapshot?.id
+            val existingIds = (queueSnapshot.map { it.id } + playedTrackIdsInSession).toMutableSet()
+            val existingKeys = queueSnapshot.map { TrackUtils.normalizeTrackKey(it.title, it.artist) }.toMutableSet()
+
+            val freshTracks = withContext(Dispatchers.IO) {
                 val taste = localMusicStorage.getUserTasteProfile()
-                val current = _currentTrack.value
-                val primaryArtist = current?.artist?.split(",", "&", "feat.", "ft.", "x", "/")?.firstOrNull()?.trim()
-                    ?: taste.topArtists.firstOrNull() ?: "The Weeknd"
+                val primaryArtist = currentSnapshot?.let { TrackUtils.extractPrimaryArtist(it.artist) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: _personalizedTopArtists.value.firstOrNull()
+                    ?: taste.topArtists.firstOrNull()
+                    ?: ""
 
                 val fetchedCandidates = mutableListOf<Track>()
 
@@ -1023,20 +1207,22 @@ class PlayerViewModel @JvmOverloads constructor(
                     com.vybe.music.data.SmartRecommendationEngine.fetchAutoplayTracks(
                         storage = localMusicStorage,
                         musicRepository = musicRepository,
-                        currentTrack = current,
+                        currentTrack = currentSnapshot,
                         existingIds = existingIds,
-                        existingKeys = existingTitles
+                        existingKeys = existingKeys
                     )
                 )
 
                 // 1. Fetch tracks for the current primary artist or user's top artist
-                val artistResult = musicRepository.getArtistTracks(primaryArtist)
-                artistResult.getOrNull()?.let { tracks ->
-                    fetchedCandidates.addAll(tracks)
+                if (primaryArtist.isNotBlank()) {
+                    val artistResult = musicRepository.getArtistTracks(primaryArtist)
+                    artistResult.getOrNull()?.let { tracks ->
+                        fetchedCandidates.addAll(tracks)
+                    }
                 }
 
                 // 2. Fetch tracks based on user's taste seed queries
-                val seed = taste.seedQueries.randomOrNull() ?: "Top Hits"
+                val seed = taste.seedQueries.randomOrNull() ?: "Trending Hits"
                 val searchResult = musicRepository.searchTracks(seed)
                 searchResult.getOrNull()?.let { tracks ->
                     fetchedCandidates.addAll(tracks)
@@ -1047,35 +1233,64 @@ class PlayerViewModel @JvmOverloads constructor(
 
                 // 4. Filter out recently played tracks in session and existing queue
                 val dedupedCandidates = TrackUtils.deduplicateTracks(fetchedCandidates)
-                val freshTracks = dedupedCandidates.filter { track ->
+                val primaryFresh = dedupedCandidates.filter { track ->
                     val key = TrackUtils.normalizeTrackKey(track.title, track.artist)
                     val isNewId = track.id !in existingIds
-                    val isNewKey = key !in existingTitles
+                    val isNewKey = key !in existingKeys
                     if (isNewId && isNewKey) {
                         existingIds.add(track.id)
-                        existingTitles.add(key)
+                        existingKeys.add(key)
                         true
                     } else {
                         false
                     }
                 }.take(20)
 
-                if (freshTracks.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        val newMediaItems = freshTracks.map { createMediaItem(it) }
-                        _queue.value = currentQueue + freshTracks
-                        try {
-                            controller.addMediaItems(newMediaItems)
-                            Log.d("PlayerViewModel", "ensureUpcomingQueue: successfully appended ${freshTracks.size} fresh tracks to queue")
-                        } catch (e: Exception) {
-                            Log.e("PlayerViewModel", "Error adding media items: ${e.message}")
+                // If playedTrackIdsInSession exhausted all candidates on a small catalog, relax session-played
+                // filter while strictly preserving current queue dedup so autoplay never loops 2 songs.
+                if (primaryFresh.isNotEmpty()) {
+                    primaryFresh
+                } else {
+                    val queueIds = queueSnapshot.map { it.id }.toMutableSet()
+                    val queueKeys = queueSnapshot.map { TrackUtils.normalizeTrackKey(it.title, it.artist) }.toMutableSet()
+                    dedupedCandidates.filter { track ->
+                        val key = TrackUtils.normalizeTrackKey(track.title, track.artist)
+                        if (track.id !in queueIds && key !in queueKeys) {
+                            queueIds.add(track.id)
+                            queueKeys.add(key)
+                            true
+                        } else {
+                            false
                         }
+                    }.take(15)
+                }
+            }
+
+            if (freshTracks.isNotEmpty()) {
+                val liveQueue = _queue.value
+                if (anchorTrackId != null && liveQueue.none { it.id == anchorTrackId }) {
+                    Log.d("PlayerViewModel", "ensureUpcomingQueue: user switched to another queue, discarding stale autoplay batch")
+                    return
+                }
+                val liveIds = liveQueue.map { it.id }.toSet()
+                val liveKeys = liveQueue.map { TrackUtils.normalizeTrackKey(it.title, it.artist) }.toSet()
+                val safeFresh = freshTracks.filter { track ->
+                    track.id !in liveIds && TrackUtils.normalizeTrackKey(track.title, track.artist) !in liveKeys
+                }
+                if (safeFresh.isNotEmpty()) {
+                    val newMediaItems = safeFresh.map { createMediaItem(it) }
+                    _queue.value = liveQueue + safeFresh
+                    try {
+                        controller.addMediaItems(newMediaItems)
+                        Log.d("PlayerViewModel", "ensureUpcomingQueue: successfully appended ${safeFresh.size} fresh tracks to queue")
+                    } catch (e: Exception) {
+                        Log.e("PlayerViewModel", "Error adding media items: ${e.message}")
                     }
                 }
-            } catch (e: Exception) {
+            }
+        } catch (e: Exception) {
+            if (e !is kotlinx.coroutines.CancellationException) {
                 Log.e("PlayerViewModel", "Error in ensureUpcomingQueue: ${e.message}")
-            } finally {
-                isFetchingUpcoming = false
             }
         }
     }
@@ -1093,6 +1308,7 @@ class PlayerViewModel @JvmOverloads constructor(
                     if (_queue.value.isEmpty()) {
                         _queue.value = deduped
                     }
+                    refreshVybeFlowPoster(forceRotate = false)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1102,7 +1318,7 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private fun isCleanSingleTrack(track: Track): Boolean {
         val durationSec = track.durationMs / 1000L
-        if (durationSec > 540L || durationSec < 60L) return false
+        if (track.durationMs > 0L && (durationSec > 540L || durationSec < 60L)) return false
         val lower = "${track.title} ${track.artist} ${track.album}".lowercase()
         val spamKeywords = listOf(
             "trending songs", "2026", "2025", "instagram", "nonstop", "jukebox",
@@ -1115,62 +1331,107 @@ class PlayerViewModel @JvmOverloads constructor(
     fun generatePersonalizedFeed() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val stats = localMusicStorage.getPlaybackStats()
+                val downloaded = localMusicStorage.getDownloadedTracks()
+                val liked = _likedTracks.value.ifEmpty { localMusicStorage.getLikedTracks() }
+                val playlistTracks = _customPlaylists.value.ifEmpty { localMusicStorage.getCustomPlaylists() }
+                    .flatMap { it.tracks }
+                val followedObjs = _followedArtists.value.ifEmpty { localMusicStorage.getFollowedArtists() }
+                val followedNames = followedObjs.map { it.name.trim() }.filter { it.isNotBlank() }
+
+                // 1. Ensure TasteProfileManager is seeded using ALL 4 real user signals first
+                com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                    storage = localMusicStorage,
+                    likedTracks = liked,
+                    followedArtists = followedObjs,
+                    selectedGenres = _selectedGenres.value,
+                    stats = stats,
+                    playlistTracks = playlistTracks,
+                    selectedArtists = _selectedArtists.value
+                )
+
                 val taste = localMusicStorage.getUserTasteProfile()
-                val userArtists = _selectedArtists.value.toList().ifEmpty { taste.selectedArtists.toList() }
-                val topArtist = userArtists.firstOrNull()
-                    ?: taste.topArtists.firstOrNull()
-                    ?: "Featured"
+                val unifiedArtists = com.vybe.music.data.TasteProfileManager.computeUnifiedTopArtists(
+                    storage = localMusicStorage,
+                    stats = stats,
+                    likedTracks = liked,
+                    followedArtists = followedObjs,
+                    playlistTracks = playlistTracks,
+                    selectedArtists = _selectedArtists.value,
+                    limit = 8
+                )
+                val affinityArtists = (unifiedArtists + taste.topArtists)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("Featured", true) }
+                    .distinctBy { it.lowercase() }
+
+                val hasUserTasteData = liked.isNotEmpty() ||
+                    playlistTracks.isNotEmpty() ||
+                    stats.recentTracks.isNotEmpty() ||
+                    followedNames.isNotEmpty() ||
+                    downloaded.isNotEmpty()
+
+                val topArtist = if (hasUserTasteData || _selectedArtists.value.isNotEmpty()) {
+                    affinityArtists.firstOrNull().orEmpty()
+                } else {
+                    ""
+                }
                 withContext(Dispatchers.Main) {
+                    _personalizedTopArtists.value = affinityArtists
                     _selectedArtist.value = topArtist
                 }
 
-                val stats = localMusicStorage.getPlaybackStats()
-                val downloaded = localMusicStorage.getDownloadedTracks()
-                val liked = localMusicStorage.getLikedTracks()
-                val trending = _trendingTracks.value.ifEmpty {
-                    localMusicStorage.getCachedTrendingTracks() ?: emptyList()
-                }
+                // 2. Build Quick picks strictly matching THIS user's real affinity artists & taste
+                var cleanQuickPicks = com.vybe.music.data.SmartRecommendationEngine.generatePersonalizedQuickPicks(
+                    storage = localMusicStorage,
+                    musicRepository = musicRepository,
+                    affinityArtists = affinityArtists,
+                    likedTracks = liked,
+                    historyTracks = stats.recentTracks,
+                    hasUserTasteData = hasUserTasteData
+                ).filter { isCleanSingleTrack(it) }
 
-                val candidatePool = mutableListOf<Track>()
-
-                // 1. Fetch real official tracks rotating across ALL of user's selected artists
-                if (userArtists.isNotEmpty()) {
-                    for (artist in userArtists) {
-                        try {
-                            val res = musicRepository.getArtistTracks(artist)
-                            res.getOrNull()?.let { tracks ->
-                                candidatePool.addAll(tracks.filter { isCleanSingleTrack(it) }.take(4))
-                            }
-                        } catch (_: Exception) {}
+                if (!hasUserTasteData && cleanQuickPicks.isEmpty()) {
+                    val trending = _trendingTracks.value.ifEmpty {
+                        localMusicStorage.getCachedTrendingTracks() ?: emptyList()
                     }
+                    cleanQuickPicks = TrackUtils.deduplicateTracks(trending.filter { isCleanSingleTrack(it) }).take(16)
                 }
 
-                // 2. Add liked and recent listening history
-                candidatePool.addAll(liked.filter { isCleanSingleTrack(it) })
-                candidatePool.addAll(stats.recentTracks.filter { isCleanSingleTrack(it) })
-                candidatePool.addAll(downloaded.filter { isCleanSingleTrack(it) })
-
-                // 3. Fallback seeds and trending
-                for (seed in taste.seedQueries.take(4)) {
-                    val searchRes = musicRepository.searchTracks(seed)
-                    searchRes.getOrNull()?.let { tracks ->
-                        candidatePool.addAll(tracks.filter { isCleanSingleTrack(it) })
-                    }
-                }
-                candidatePool.addAll(trending.filter { isCleanSingleTrack(it) })
-
-                val deduped = TrackUtils.deduplicateTracks(candidatePool)
-                val quickPicks = deduped.take(16)
-                val freshFinds = deduped.drop(16).take(16).ifEmpty { deduped.shuffled().take(16) }
-
+                // Replace cleanly (never prepend new tracks onto old cached/fallback lists)
+                localMusicStorage.saveCachedQuickPicksV2(cleanQuickPicks)
                 withContext(Dispatchers.Main) {
-                    _quickPicks.value = quickPicks
-                    _freshFinds.value = freshFinds
+                    _quickPicks.value = cleanQuickPicks
                 }
 
-                if (topArtist.isNotBlank() && topArtist != "Featured") {
+                // 3. Build 100% unheard Fresh finds (never falls back to Liked Songs or Listening History)
+                val knownExclusions = com.vybe.music.data.SmartRecommendationEngine.buildKnownTrackExclusions(
+                    storage = localMusicStorage,
+                    likedTracks = liked,
+                    customPlaylistTracks = playlistTracks,
+                    downloadedTracks = downloaded,
+                    historyTracks = stats.recentTracks
+                )
+                val cleanFreshFinds = com.vybe.music.data.SmartRecommendationEngine.generateFreshFinds(
+                    storage = localMusicStorage,
+                    musicRepository = musicRepository,
+                    affinityArtists = affinityArtists,
+                    followedArtists = followedObjs,
+                    knownExclusions = knownExclusions,
+                    displayedQuickPicks = cleanQuickPicks,
+                    displayedSmartRecs = _homeSmartRecommendation.value.tracks
+                )
+
+                localMusicStorage.saveCachedFreshFindsV2(cleanFreshFinds)
+                withContext(Dispatchers.Main) {
+                    _freshFinds.value = cleanFreshFinds
+                }
+
+                if (topArtist.isNotBlank()) {
                     selectArtist(topArtist)
                 }
+                loadSpotlightArtists(forceRefresh = false)
+                refreshVybeFlowPoster(forceRotate = false)
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Error generating personalized feed: ${e.message}")
             }
@@ -1293,6 +1554,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 if (deduped.isNotEmpty()) {
                     _top5DailyTracks.value = deduped
                     Log.d("PlayerViewModel", "Loaded ${deduped.size} tracks into Top 5 Daily StateFlow")
+                    refreshVybeFlowPoster(forceRotate = false)
                 }
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Failed to fetch Global Top 5 Daily: ${e.message}")
@@ -1300,17 +1562,58 @@ class PlayerViewModel @JvmOverloads constructor(
         }
     }
 
+    fun refreshVybeFlowPoster(forceRotate: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val stats = localMusicStorage.getPlaybackStats()
+                val liked = _likedTracks.value.ifEmpty { localMusicStorage.getLikedTracks() }
+                val playlistTracks = (_customPlaylists.value.ifEmpty { localMusicStorage.getCustomPlaylists() })
+                    .flatMap { it.tracks }
+                val followed = _followedArtists.value.ifEmpty { localMusicStorage.getFollowedArtists() }
+                val resolved = com.vybe.music.data.SmartRecommendationEngine.resolveVybeFlowPoster(
+                    storage = localMusicStorage,
+                    stats = stats,
+                    likedTracks = liked,
+                    playlistTracks = playlistTracks,
+                    followedArtists = followed,
+                    quickPicks = _quickPicks.value,
+                    top5DailyTracks = _top5DailyTracks.value,
+                    trendingTracks = _trendingTracks.value,
+                    forceRotate = forceRotate
+                )
+                if (resolved.isNotBlank() && resolved != _vybeFlowPosterUrl.value) {
+                    _vybeFlowPosterUrl.value = resolved
+                }
+            } catch (e: Exception) {
+                Log.w("PlayerViewModel", "Failed to resolve Vybe Flow poster: ${e.message}")
+            }
+        }
+    }
+
     fun loadSpotlightArtists(forceRefresh: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val artists = ArtistRepository.getTopGlobalTrendingArtists(
+                val stats = localMusicStorage.getPlaybackStats()
+                val liked = _likedTracks.value.ifEmpty { localMusicStorage.getLikedTracks() }
+                val followed = _followedArtists.value.ifEmpty { localMusicStorage.getFollowedArtists() }
+                val baseArtists = ArtistRepository.getTopGlobalTrendingArtists(
                     storage = localMusicStorage,
                     musicRepository = musicRepository,
-                    forceRefresh = forceRefresh
+                    forceRefresh = forceRefresh,
+                    affinityArtists = _personalizedTopArtists.value
                 )
-                if (artists.isNotEmpty()) {
-                    _spotlightArtists.value = artists
-                    Log.d("PlayerViewModel", "Loaded ${artists.size} artists into Spotlight StateFlow")
+                val curated = com.vybe.music.data.SmartRecommendationEngine.selectRotatingSpotlightArtists(
+                    storage = localMusicStorage,
+                    musicRepository = musicRepository,
+                    affinityArtists = _personalizedTopArtists.value,
+                    followedArtists = followed,
+                    recentAndLikedTracks = liked + stats.recentTracks,
+                    baseArtists = baseArtists,
+                    forceRotate = forceRefresh
+                )
+                if (curated.isNotEmpty()) {
+                    _spotlightArtists.value = curated
+                    Log.d("PlayerViewModel", "Spotlight Hero = ${curated.first().name} (pool=${curated.size})")
                 }
             } catch (e: Exception) {
                 Log.w("PlayerViewModel", "Failed to load Spotlight Artists: ${e.message}")
@@ -1398,10 +1701,24 @@ class PlayerViewModel @JvmOverloads constructor(
                 val rawTracks = res.getOrNull()?.let { TrackUtils.deduplicateTracks(it) } ?: emptyList()
                 val tracks = rawTracks.filter { !YouTubeAudioExtractor.isUnofficialUpload(it.title, it.artist) }
                 if (tracks.isNotEmpty()) {
+                    val exclusions = com.vybe.music.data.SmartRecommendationEngine.buildKnownTrackExclusions(
+                        storage = localMusicStorage,
+                        likedTracks = _likedTracks.value,
+                        customPlaylistTracks = _customPlaylists.value.flatMap { it.tracks },
+                        downloadedTracks = localMusicStorage.getDownloadedTracks(),
+                        historyTracks = _playbackStats.value.recentTracks
+                    )
+                    val moodQuickPicks = tracks.take(12)
+                    val moodFreshFinds = tracks.filter {
+                        !com.vybe.music.data.SmartRecommendationEngine.isExcludedTrack(it, exclusions) &&
+                            moodQuickPicks.none { qp -> qp.id == it.id }
+                    }.take(12)
                     withContext(Dispatchers.Main) {
                         _trendingTracks.value = tracks
-                        _quickPicks.value = tracks.take(12)
-                        _freshFinds.value = tracks.drop(12).ifEmpty { tracks.shuffled().take(12) }
+                        _quickPicks.value = moodQuickPicks
+                        if (moodFreshFinds.isNotEmpty()) {
+                            _freshFinds.value = moodFreshFinds
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -1486,9 +1803,21 @@ class PlayerViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) {
             showBanner("Starting Your Mix")
             try {
-                val taste = localMusicStorage.getUserTasteProfile()
-                val topArtists = (taste.topArtists + taste.selectedArtists).distinct().filter { it.isNotBlank() }.take(3)
+                val stats = localMusicStorage.getPlaybackStats()
+                val topArtists = com.vybe.music.data.TasteProfileManager.computeUnifiedTopArtists(
+                    storage = localMusicStorage,
+                    stats = stats,
+                    likedTracks = _likedTracks.value,
+                    followedArtists = _followedArtists.value,
+                    playlistTracks = _customPlaylists.value.flatMap { it.tracks },
+                    selectedArtists = _selectedArtists.value,
+                    limit = 4
+                )
                 val candidatePool = mutableListOf<Track>()
+                candidatePool.addAll(_likedTracks.value)
+                candidatePool.addAll(stats.recentTracks.take(15))
+                candidatePool.addAll(_quickPicks.value)
+                candidatePool.addAll(_homeSmartRecommendation.value.tracks)
                 if (topArtists.isNotEmpty()) {
                     for (artist in topArtists) {
                         val res = musicRepository.searchTracks("$artist best songs official")
@@ -1496,7 +1825,6 @@ class PlayerViewModel @JvmOverloads constructor(
                     }
                 }
                 if (candidatePool.isEmpty()) {
-                    candidatePool.addAll(_likedTracks.value)
                     candidatePool.addAll(_trendingTracks.value)
                 }
                 val deduped = TrackUtils.deduplicateTracks(candidatePool)
@@ -1527,10 +1855,13 @@ class PlayerViewModel @JvmOverloads constructor(
                         _isSearching.value = false
                     } else {
                         _isSearching.value = true
-                        // Fast instant match for verified catalog artists
-                        val instantCatalogMatch = ArtistRepository.verifiedCatalog.firstOrNull {
-                            ArtistRepository.isGenuineArtistMatch(query, it.name)
-                        }
+                        // Clear previous stale results before gating fast artist spotlight preview
+                        _searchResults.value = emptyList()
+                        val instantCatalogMatch = if (query.trim().length >= 3) {
+                            ArtistRepository.verifiedCatalog.firstOrNull {
+                                ArtistRepository.isGenuineArtistMatch(query, it.name)
+                            }
+                        } else null
                         _searchMatchedArtist.value = instantCatalogMatch
 
                         try {
@@ -1644,8 +1975,11 @@ class PlayerViewModel @JvmOverloads constructor(
             _isVideoLoading.value = true
         }
 
-        // Cancel previous in-flight stream resolution Job immediately
+        // Cancel previous in-flight stream resolution & preload jobs immediately
+        val playGen = playbackGeneration.incrementAndGet()
         playJob?.cancel()
+        volumeFadeJob?.cancel()
+        QueuePreloader.cancelPreload("track switch")
         videoSwitchJob?.cancel()
         videoSwitchJob = null
         if (_isVideoMode.value) {
@@ -1700,7 +2034,7 @@ class PlayerViewModel @JvmOverloads constructor(
 
         // Auto-Queue / Continuous Playback:
         // If queue is short or near the end, ensure fresh tracks are queued up
-        if (listToPlay.size <= 2 || safeIndex >= listToPlay.size - 2) {
+        if (listToPlay.size <= 3 || safeIndex >= listToPlay.size - 2) {
             ensureUpcomingQueue(controller)
         }
 
@@ -1718,9 +2052,22 @@ class PlayerViewModel @JvmOverloads constructor(
         }
 
         val isOffline = current.isLocal || current.mediaUri.startsWith("file:") || current.mediaUri.startsWith("content:") || offlineDownloadManager.isTrackDownloaded(current.id)
-        val isFullyCached = !isOffline && VybeMediaCache.isTrackFullyCached(getApplication(), current.id)
-        val hasValidUrl = !isOffline && current.mediaUri.isNotBlank() && !YouTubeAudioExtractor.isPreviewUrl(current.mediaUri) && (YouTubeAudioExtractor.getCachedStreamUrl(current.id) != null || isFullyCached)
-        val needsResolution = !isOffline && !hasValidUrl
+        val knownCurrentUri = current.mediaUri.takeIf { it.isNotBlank() && !it.startsWith("vybe://") }
+        val cachedEntry = if (!isOffline) VybeMediaCache.findBestCachedEntry(getApplication(), current.id, streamUrl = knownCurrentUri) else null
+        val isFullyCached = !isOffline && (cachedEntry?.isComplete == true)
+        val warmMemoryUrl = if (!isOffline) YouTubeAudioExtractor.getCachedStreamUrl(current.id) else null
+        val validCurrentUri = !isOffline &&
+            current.mediaUri.isNotBlank() &&
+            !YouTubeAudioExtractor.isPreviewUrl(current.mediaUri) &&
+            !YouTubeAudioExtractor.isGoogleVideoUrlExpired(current.mediaUri) &&
+            !current.mediaUri.startsWith("vybe://")
+        val hasWarmStream = !isOffline && (
+            (!warmMemoryUrl.isNullOrBlank() &&
+                !YouTubeAudioExtractor.isPreviewUrl(warmMemoryUrl) &&
+                !YouTubeAudioExtractor.isGoogleVideoUrlExpired(warmMemoryUrl)) ||
+            (validCurrentUri && warmMemoryUrl != null)
+        )
+        val needsResolution = !isOffline && !isFullyCached && !hasWarmStream
 
         if (needsResolution) {
             _isBuffering.value = true
@@ -1730,8 +2077,8 @@ class PlayerViewModel @JvmOverloads constructor(
                 try {
                     val fullAudioUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value)
 
-                    // Verify that resolved stream still matches latest currentTrack (discard stale async results)
-                    if (!isActive || _currentTrack.value?.id != current.id) {
+                    // Verify that resolved stream still matches latest generation & currentTrack (discard stale async results)
+                    if (!isActive || playbackGeneration.get() != playGen || _currentTrack.value?.id != current.id) {
                         Log.d("VYBE_PLAYER", "Discarding stale stream resolution for '${current.title}' (latest is '${_currentTrack.value?.title}')")
                         return@launch
                     }
@@ -1739,7 +2086,7 @@ class PlayerViewModel @JvmOverloads constructor(
                     val properDuration = if (current.durationMs > 45000L) current.durationMs else 210000L
 
                     if (!fullAudioUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(fullAudioUrl)) {
-                        if (!isActive || _currentTrack.value?.id != current.id) {
+                        if (!isActive || playbackGeneration.get() != playGen || _currentTrack.value?.id != current.id) {
                             return@launch
                         }
 
@@ -1755,28 +2102,16 @@ class PlayerViewModel @JvmOverloads constructor(
                         }
 
                         val ctrl = mediaController
-                        if (ctrl != null && _currentTrack.value?.id == current.id) {
+                        if (ctrl != null && playbackGeneration.get() == playGen && _currentTrack.value?.id == current.id) {
                             val mediaItems = updatedList.map { createMediaItem(it) }
-                            ctrl.volume = 1f
                             ctrl.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f, 1.0f)
                             ctrl.playWhenReady = true
                             ctrl.setMediaItems(mediaItems, safeIndex, 0L)
                             ctrl.prepare()
                             ctrl.play()
+                            fadeInVolume(ctrl, 80L)
                             startProgressTracker()
                             Log.d("VYBE_PLAYER", "playQueue: Resolved full stream for '${current.title}' and started playback: $fullAudioUrl")
-
-                            val nextIdx = safeIndex + 1
-                            if (nextIdx in updatedList.indices) {
-                                val nextTrack = updatedList[nextIdx]
-                                if (!nextTrack.isLocal) {
-                                    viewModelScope.launch(Dispatchers.IO) {
-                                        try {
-                                            YouTubeAudioExtractor.preloadStream(nextTrack, _streamingQuality.value)
-                                        } catch (_: Exception) {}
-                                    }
-                                }
-                            }
                         }
                     } else {
                         Log.e("VYBE_PLAYER", "Failed to resolve full stream for '${current.title}'")
@@ -1795,70 +2130,50 @@ class PlayerViewModel @JvmOverloads constructor(
             }
         } else {
             try {
-                val mediaItems = listToPlay.map { createMediaItem(it) }
-                controller.volume = 1f
+                // Ensure track carries fresh memory URL or cached URI marker + accurate codec badge
+                val resolvedList = if (!isOffline && (isFullyCached || hasWarmStream)) {
+                    val fastUri = when {
+                        !warmMemoryUrl.isNullOrBlank() &&
+                            !YouTubeAudioExtractor.isPreviewUrl(warmMemoryUrl) &&
+                            !YouTubeAudioExtractor.isGoogleVideoUrlExpired(warmMemoryUrl) -> warmMemoryUrl
+                        validCurrentUri -> current.mediaUri
+                        else -> "https://vybe.cached/${current.id}"
+                    }
+                    val formatInfo = YouTubeAudioExtractor.getCachedTrackFormat(current.id)
+                        ?: cachedEntry?.let { formatForCachedItag(it.itag) }
+                    if (formatInfo != null) {
+                        _currentAudioFormat.value = formatInfo
+                    }
+                    val updatedCurrent = if (current.mediaUri != fastUri) current.copy(mediaUri = fastUri) else current
+                    if (updatedCurrent !== current) {
+                        _currentTrack.value = updatedCurrent
+                        originalQueue = originalQueue.map { if (it.id == current.id) updatedCurrent else it }
+                    }
+                    listToPlay.map { if (it.id == current.id) updatedCurrent else it }.also {
+                        _queue.value = it
+                    }
+                } else {
+                    listToPlay
+                }
+
+                val mediaItems = resolvedList.map { createMediaItem(it) }
                 controller.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f, 1.0f)
                 controller.playWhenReady = true
                 controller.setMediaItems(mediaItems, safeIndex, 0L)
                 controller.prepare()
                 controller.play()
+                fadeInVolume(controller, 80L)
                 startProgressTracker()
-                Log.d("VYBE_PLAYER", "playQueue: setMediaItems loaded ${mediaItems.size} items, startIndex=$safeIndex, playWhenReady=true")
-
-                val nextIdx = safeIndex + 1
-                if (nextIdx in listToPlay.indices) {
-                    val nextTrack = listToPlay[nextIdx]
-                    if (!nextTrack.isLocal) {
-                        viewModelScope.launch(Dispatchers.IO) {
-                            try {
-                                YouTubeAudioExtractor.preloadStream(nextTrack, _streamingQuality.value)
-                            } catch (_: Exception) {}
-                        }
+                Log.d(
+                    "VYBE_PLAYER",
+                    if (isOffline) {
+                        "Playing offline track '${current.title}' directly from: ${current.mediaUri}"
+                    } else {
+                        "Instant replay zero-extraction path for '${current.title}' (diskCached=$isFullyCached, warmStream=$hasWarmStream)"
                     }
-                }
+                )
             } catch (e: Exception) {
                 Log.e("VYBE_PLAYER", "playQueue error: ${e.message}", e)
-            }
-
-            if (!isOffline) {
-                // Asynchronously extract official studio audio stream and seamlessly upgrade ExoPlayer
-                playJob = viewModelScope.launch {
-                    try {
-                        val fullAudioUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value)
-                        if (!isActive || _currentTrack.value?.id != current.id) return@launch
-
-                        YouTubeAudioExtractor.getCachedTrackFormat(current.id)?.let {
-                            _currentAudioFormat.value = it
-                        }
-                        if (!fullAudioUrl.isNullOrBlank() && fullAudioUrl != current.mediaUri && !YouTubeAudioExtractor.isPreviewUrl(fullAudioUrl)) {
-                            if (!isActive || _currentTrack.value?.id != current.id) return@launch
-
-                            val upgradedTrack = current.copy(mediaUri = fullAudioUrl)
-                            _currentTrack.value = upgradedTrack
-                            _queue.value = _queue.value.map { if (it.id == current.id) upgradedTrack else it }
-                            originalQueue = originalQueue.map { if (it.id == current.id) upgradedTrack else it }
-
-                            val ctrl = mediaController
-                            if (ctrl != null && ctrl.currentMediaItem?.mediaId == current.id && _currentTrack.value?.id == current.id) {
-                                val currentPos = ctrl.currentPosition
-                                val isPlaying = ctrl.isPlaying
-                                val currentIdx = ctrl.currentMediaItemIndex
-                                val newMediaItem = createMediaItem(upgradedTrack)
-                                ctrl.replaceMediaItem(currentIdx, newMediaItem)
-                                if (currentPos > 0) ctrl.seekTo(currentPos)
-                                ctrl.volume = 1f
-                                if (isPlaying) ctrl.play()
-                                Log.d("PlayerViewModel", "Seamlessly upgraded ExoPlayer to stream: $fullAudioUrl")
-                            }
-                        }
-                    } catch (e: Exception) {
-                        if (e !is kotlinx.coroutines.CancellationException) {
-                            Log.w("PlayerViewModel", "Stream upgrade failed: ${e.message}")
-                        }
-                    }
-                }
-            } else {
-                Log.d("PlayerViewModel", "Playing offline track '${current.title}' directly from: ${current.mediaUri}")
             }
         }
     }
@@ -1907,10 +2222,11 @@ class PlayerViewModel @JvmOverloads constructor(
         // Invalidate stale stream cache immediately
         YouTubeAudioExtractor.invalidateStream(current.id)
 
+        val errorGen = playbackGeneration.incrementAndGet()
         playJob?.cancel()
         playJob = viewModelScope.launch {
             val fallback = YouTubeAudioExtractor.getNextFallbackStream(current.id, httpCode)
-            if (!isActive || _currentTrack.value?.id != current.id) return@launch
+            if (!isActive || playbackGeneration.get() != errorGen || _currentTrack.value?.id != current.id) return@launch
 
             if (fallback != null && !YouTubeAudioExtractor.isPreviewUrl(fallback.url)) {
                 Log.i("VYBE_PLAYER", "Automatically retrying '${current.title}' with fallback stream [${fallback.source}, itag=${fallback.itag}]: ${fallback.url}")
@@ -1920,7 +2236,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 _durationMs.value = properDuration
                 _queue.value = _queue.value.map { if (it.id == current.id) upgradedTrack else it }
 
-                if (!isActive || _currentTrack.value?.id != current.id) return@launch
+                if (!isActive || playbackGeneration.get() != errorGen || _currentTrack.value?.id != current.id) return@launch
 
                 val currentIdx = controller.currentMediaItemIndex
                 val resumePos = maxOf(controller.currentPosition, _playbackPositionMs.value)
@@ -1936,7 +2252,7 @@ class PlayerViewModel @JvmOverloads constructor(
             } else {
                 // If no fallback candidate, perform fresh stream resolution with forceRefresh = true
                 val fullUrl = YouTubeAudioExtractor.extractAudioStream(current, _streamingQuality.value, forceRefresh = true)
-                if (!isActive || _currentTrack.value?.id != current.id) return@launch
+                if (!isActive || playbackGeneration.get() != errorGen || _currentTrack.value?.id != current.id) return@launch
 
                 if (!fullUrl.isNullOrBlank() && !YouTubeAudioExtractor.isPreviewUrl(fullUrl)) {
                     val properDuration = if (current.durationMs > 45000L) current.durationMs else 210000L
@@ -2091,15 +2407,16 @@ class PlayerViewModel @JvmOverloads constructor(
         val controller = mediaController ?: return
         try {
             if (controller.isPlaying) {
-                controller.pause()
+                QueuePreloader.cancelPreload("paused")
+                fadeOutAndPause(controller, 75L)
             } else {
                 if ((controller.playbackState == Player.STATE_IDLE || controller.mediaItemCount == 0) && _currentTrack.value != null) {
                     _currentTrack.value?.let { playTrack(it) }
                 } else {
-                    controller.volume = 1f
                     controller.playWhenReady = true
                     controller.prepare()
                     controller.play()
+                    fadeInVolume(controller, 80L)
                 }
             }
         } catch (e: Exception) {
@@ -2120,6 +2437,9 @@ class PlayerViewModel @JvmOverloads constructor(
         }
         try {
             val bounded = positionMs.coerceIn(0L, _durationMs.value)
+            if (kotlin.math.abs(controller.currentPosition - bounded) > 10_000L) {
+                QueuePreloader.cancelPreload("heavy seek")
+            }
             pendingSeekPositionMs = bounded
             seekRequestTimestamp = System.currentTimeMillis()
             _playbackPositionMs.value = bounded
@@ -2130,6 +2450,8 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     fun nextTrack() {
+        QueuePreloader.cancelPreload("next track")
+        volumeFadeJob?.cancel()
         val skippedTrack = _currentTrack.value
         if (skippedTrack != null && !skippedTrack.isLocal && currentTrackListenedMs in 1L..14_999L) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -2152,18 +2474,49 @@ class PlayerViewModel @JvmOverloads constructor(
         val nextIndex = if (currentIndex in 0 until currentList.size - 1) currentIndex + 1 else 0
 
         if (controller != null && controller.hasNextMediaItem()) {
+            playbackGeneration.incrementAndGet()
             val totalCount = controller.mediaItemCount
-            if (totalCount > 0 && currentIndex >= totalCount - 2) {
+            val ctrlIdx = controller.currentMediaItemIndex
+            if (totalCount > 0 && ctrlIdx >= totalCount - 3) {
                 ensureUpcomingQueue(controller)
             }
             controller.seekToNextMediaItem()
             controller.play()
+            fadeInVolume(controller, 80L)
+            return
+        }
+
+        if (controller != null && _repeatMode.value != RepeatMode.ALL) {
+            val anchorTrackId = _currentTrack.value?.id
+            val nextGen = playbackGeneration.incrementAndGet()
+            playJob?.cancel()
+            playJob = viewModelScope.launch {
+                _isBuffering.value = true
+                val hasMore = ensureUpcomingQueueAndAwait(controller)
+                if (!isActive || playbackGeneration.get() != nextGen) {
+                    _isBuffering.value = false
+                    return@launch
+                }
+                if (hasMore && controller.hasNextMediaItem() && _currentTrack.value?.id == anchorTrackId) {
+                    val totalCount = controller.mediaItemCount
+                    if (totalCount > 0 && controller.currentMediaItemIndex >= totalCount - 3) {
+                        ensureUpcomingQueue(controller)
+                    }
+                    controller.seekToNextMediaItem()
+                    controller.play()
+                    fadeInVolume(controller, 80L)
+                } else {
+                    _isBuffering.value = false
+                }
+            }
             return
         }
         playTrack(currentList[nextIndex], currentList)
     }
 
     fun previousTrack() {
+        QueuePreloader.cancelPreload("previous track")
+        volumeFadeJob?.cancel()
         val controller = mediaController
         _playbackPositionMs.value = 0L
         if (_isVideoMode.value) {
@@ -2173,6 +2526,7 @@ class PlayerViewModel @JvmOverloads constructor(
             controller.seekTo(0L)
             return
         }
+        playbackGeneration.incrementAndGet()
         val currentList = _queue.value
         if (currentList.isEmpty()) return
         val currentIndex = currentList.indexOfFirst { it.id == _currentTrack.value?.id }
@@ -2181,6 +2535,7 @@ class PlayerViewModel @JvmOverloads constructor(
         if (controller != null && controller.hasPreviousMediaItem()) {
             controller.seekToPreviousMediaItem()
             controller.play()
+            fadeInVolume(controller, 80L)
             return
         }
         playTrack(currentList[prevIndex], currentList)
@@ -2664,18 +3019,6 @@ class PlayerViewModel @JvmOverloads constructor(
         val currentSession = _syncedPlaylistSession.value
         if (currentSession != null && (currentSession.playlistAId == playlistId || currentSession.playlistBId == playlistId)) {
             restoreActiveSyncedPair()
-        if (_followedArtists.value.isNotEmpty()) {
-            refreshFollowedArtistsTracks()
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
-                storage = localMusicStorage,
-                likedTracks = _likedTracks.value,
-                followedArtists = _followedArtists.value,
-                selectedGenres = _selectedGenres.value
-            )
-            refreshHomeSmartRecommendations()
-        }
         }
     }
 
@@ -2686,18 +3029,6 @@ class PlayerViewModel @JvmOverloads constructor(
         val currentSession = _syncedPlaylistSession.value
         if (currentSession != null && (currentSession.playlistAId == "liked_songs" || currentSession.playlistBId == "liked_songs")) {
             restoreActiveSyncedPair()
-        if (_followedArtists.value.isNotEmpty()) {
-            refreshFollowedArtistsTracks()
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
-                storage = localMusicStorage,
-                likedTracks = _likedTracks.value,
-                followedArtists = _followedArtists.value,
-                selectedGenres = _selectedGenres.value
-            )
-            refreshHomeSmartRecommendations()
-        }
         }
     }
 
@@ -2985,18 +3316,6 @@ class PlayerViewModel @JvmOverloads constructor(
             val currentSession = _syncedPlaylistSession.value
             if (currentSession != null && (customIds.contains(currentSession.playlistAId) || customIds.contains(currentSession.playlistBId))) {
                 restoreActiveSyncedPair()
-        if (_followedArtists.value.isNotEmpty()) {
-            refreshFollowedArtistsTracks()
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
-                storage = localMusicStorage,
-                likedTracks = _likedTracks.value,
-                followedArtists = _followedArtists.value,
-                selectedGenres = _selectedGenres.value
-            )
-            refreshHomeSmartRecommendations()
-        }
             }
         }
         if (addedCount == 1 && playlistName.isNotBlank()) {
@@ -3096,30 +3415,84 @@ class PlayerViewModel @JvmOverloads constructor(
         followedTracksJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val targetArtists = followed.take(6)
-                val perArtistLists = targetArtists.map { artist ->
-                    try {
-                        val repoTracks = musicRepository.getArtistTracks(artist.name).getOrNull().orEmpty()
-                        if (repoTracks.isNotEmpty()) {
-                            repoTracks.take(5)
-                        } else {
-                            musicRepository.searchTracks(artist.name).getOrNull().orEmpty().take(5)
+                val targetTotal = 12
+                val perArtistNeed = maxOf(targetTotal / targetArtists.size + 4, 8)
+                val perArtistLists = coroutineScope {
+                    targetArtists.map { artist ->
+                        async {
+                            try {
+                                val cleanArtist = artist.name.trim()
+                                if (cleanArtist.isBlank()) return@async emptyList()
+                                val repoTracks = musicRepository.getArtistTracks(cleanArtist).getOrNull().orEmpty()
+                                val rawList = if (repoTracks.size < perArtistNeed) {
+                                    val extra = musicRepository.searchTracks("$cleanArtist songs").getOrNull().orEmpty()
+                                        .filter { track ->
+                                            val primary = TrackUtils.extractPrimaryArtist(track.artist)
+                                            primary.equals(cleanArtist, ignoreCase = true) ||
+                                                track.artist.contains(cleanArtist, ignoreCase = true)
+                                        }
+                                    repoTracks + extra
+                                } else {
+                                    repoTracks
+                                }
+                                TrackUtils.deduplicateTracks(rawList)
+                                    .filter {
+                                        isCleanSingleTrack(it) &&
+                                            it.artworkUrl.isNotBlank() &&
+                                            !YouTubeAudioExtractor.isUnofficialUpload(it.title, it.artist)
+                                    }
+                                    .take(15)
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
                         }
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
+                    }.awaitAll()
                 }
+
                 val interleaved = mutableListOf<Track>()
                 val seenIds = HashSet<String>()
+                val seenKeys = HashSet<String>()
+
+                fun tryAdd(track: Track): Boolean {
+                    val normKey = TrackUtils.normalizeTrackKey(track.title, track.artist)
+                    if (!seenIds.add(track.id) || !seenKeys.add(normKey)) return false
+                    interleaved.add(track)
+                    return true
+                }
+
                 val maxLen = perArtistLists.maxOfOrNull { it.size } ?: 0
                 for (i in 0 until maxLen) {
                     for (list in perArtistLists) {
                         val t = list.getOrNull(i) ?: continue
-                        if (seenIds.add(t.id)) {
-                            interleaved.add(t)
-                        }
+                        tryAdd(t)
+                        if (interleaved.size >= targetTotal) break
+                    }
+                    if (interleaved.size >= targetTotal) break
+                }
+
+                // Backfill from known artist tracks in library/feed if still < 12
+                if (interleaved.size < targetTotal) {
+                    val artistNamesLower = targetArtists.map { it.name.trim().lowercase() }.filter { it.isNotBlank() }
+                    val localPool = TrackUtils.deduplicateTracks(
+                        _likedTracks.value + _quickPicks.value + _trendingTracks.value + _playbackStats.value.recentTracks
+                    ).filter { track ->
+                        isCleanSingleTrack(track) && track.artworkUrl.isNotBlank() &&
+                            artistNamesLower.any { name -> track.artist.contains(name, ignoreCase = true) }
+                    }
+                    for (t in localPool) {
+                        tryAdd(t)
+                        if (interleaved.size >= targetTotal) break
                     }
                 }
-                _followedArtistsTracks.value = interleaved.take(20)
+
+                val capped = interleaved.take(targetTotal)
+                val completeTracks = if (capped.size >= 3) {
+                    capped.take((capped.size / 3) * 3)
+                } else {
+                    capped
+                }
+                _followedArtistsTracks.value = completeTracks
+                Log.d("PlayerViewModel", "Loaded ${completeTracks.size} Followed Artists tracks (${targetArtists.size} artists)")
             } catch (e: Exception) {
                 if (e !is kotlinx.coroutines.CancellationException) {
                     Log.w("PlayerViewModel", "Error fetching followed artists tracks: ${e.message}")
@@ -3186,6 +3559,22 @@ class PlayerViewModel @JvmOverloads constructor(
         }
     }
 
+    fun isTrackInHistory(track: Track): Boolean {
+        val targetNorm = com.vybe.music.data.PlaybackStats.normalizedKey(track)
+        return _playbackStats.value.recentTracks.any {
+            it.id == track.id || com.vybe.music.data.PlaybackStats.normalizedKey(it) == targetNorm
+        }
+    }
+
+    fun removeTrackFromHistory(track: Track) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = localMusicStorage.removeTrackFromHistory(track)
+            _playbackStats.value = updated
+            scheduleCloudSync()
+            showBanner("Removed from listening history")
+        }
+    }
+
     fun expandNowPlaying() {
         _isNowPlayingExpanded.value = true
     }
@@ -3202,9 +3591,6 @@ class PlayerViewModel @JvmOverloads constructor(
         _searchQuery.value = query
         if (query.isBlank()) {
             _searchMatchedArtist.value = null
-        }
-        if (query.trim().length >= 3) {
-            localMusicStorage.addRecentSearch(query)
         }
     }
 
@@ -3258,6 +3644,24 @@ class PlayerViewModel @JvmOverloads constructor(
                     _displayName.value = merged.displayName
                     localMusicStorage.saveDisplayName(merged.displayName)
                 }
+
+                // Re-compute personalized Home feed from merged cloud history/likes/follows
+                withContext(Dispatchers.IO) {
+                    com.vybe.music.data.TasteProfileManager.clearInMemoryCache()
+                    localMusicStorage.clearHomeRecommendationCaches()
+                    com.vybe.music.data.TasteProfileManager.seedIfNeeded(
+                        storage = localMusicStorage,
+                        likedTracks = merged.likedTracks,
+                        followedArtists = merged.followedArtists,
+                        selectedGenres = localMusicStorage.getSelectedGenres(),
+                        stats = merged.playbackStats,
+                        playlistTracks = merged.customPlaylists.flatMap { it.tracks },
+                        selectedArtists = localMusicStorage.getSelectedArtists(),
+                        forceReseed = true
+                    )
+                }
+                refreshHomeSmartRecommendations(forceRefresh = true)
+                generatePersonalizedFeed()
             }
         }
     }
@@ -3327,27 +3731,27 @@ class PlayerViewModel @JvmOverloads constructor(
             playedTrackIdsInSession.clear()
 
             // 2. Point repositories & local storage to the new user ID
+            com.vybe.music.data.TasteProfileManager.clearInMemoryCache()
             localMusicStorage.switchUser(newUserId)
             offlineDownloadManager.switchUser(newUserId)
 
             // 3. Reset and reload all in-memory StateFlows for the new account
+            _quickPicks.value = emptyList()
+            _freshFinds.value = emptyList()
+            _spotlightArtists.value = emptyList()
+            _vybeFlowPosterUrl.value = ""
+            _homeSmartRecommendation.value = com.vybe.music.data.HomeSmartRecommendation()
+            _followedArtistsTracks.value = emptyList()
+
             val newLiked = localMusicStorage.getLikedTracks()
             _likedTracks.value = newLiked
             _favoriteTrackIds.value = (localMusicStorage.getFavoriteTrackIds() + newLiked.map { it.id }).toSet()
             _customPlaylists.value = localMusicStorage.getCustomPlaylists()
+            _followedArtists.value = localMusicStorage.getFollowedArtists()
             restoreActiveSyncedPair()
-        if (_followedArtists.value.isNotEmpty()) {
-            refreshFollowedArtistsTracks()
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
-                storage = localMusicStorage,
-                likedTracks = _likedTracks.value,
-                followedArtists = _followedArtists.value,
-                selectedGenres = _selectedGenres.value
-            )
-            refreshHomeSmartRecommendations()
-        }
+            if (_followedArtists.value.isNotEmpty()) {
+                refreshFollowedArtistsTracks()
+            }
             _playbackStats.value = localMusicStorage.getPlaybackStats()
             _recentSearches.value = localMusicStorage.getRecentSearches()
             _searchQuery.value = ""
@@ -3367,9 +3771,21 @@ class PlayerViewModel @JvmOverloads constructor(
             _userEmail.value = user?.email ?: localMusicStorage.getCachedEmail()
             _displayName.value = user?.displayName?.ifBlank { null } ?: localMusicStorage.getDisplayName()
 
-            // Refresh personalized feed according to the new user's taste profile
-            _selectedArtist.value = localMusicStorage.getUserTasteProfile().topArtists.firstOrNull() ?: "Arijit Singh"
+            // Refresh personalized feed strictly from this account's own real taste signals
+            val unifiedTop = com.vybe.music.data.TasteProfileManager.computeUnifiedTopArtists(
+                storage = localMusicStorage,
+                stats = _playbackStats.value,
+                likedTracks = _likedTracks.value,
+                followedArtists = _followedArtists.value,
+                playlistTracks = _customPlaylists.value.flatMap { it.tracks },
+                selectedArtists = _selectedArtists.value
+            )
+            _personalizedTopArtists.value = unifiedTop
+            _selectedArtist.value = unifiedTop.firstOrNull() ?: ""
+            refreshHomeSmartRecommendations(forceRefresh = true)
             generatePersonalizedFeed()
+            refreshVybeFlowPoster(forceRotate = false)
+            loadSpotlightArtists(forceRefresh = true)
 
             // 4. If logged in with Google account, pull that user's cloud data
             if (newUserId != "guest" && user != null) {
@@ -3411,7 +3827,9 @@ class PlayerViewModel @JvmOverloads constructor(
                     }
                 }
 
-                // Update local state flows
+                // Update local state flows strictly isolated to this account
+                com.vybe.music.data.TasteProfileManager.clearInMemoryCache()
+                localMusicStorage.clearHomeRecommendationCaches()
                 val hasCompleted = localMusicStorage.hasCompletedOnboarding()
                 _hasCompletedOnboarding.value = hasCompleted
                 _isOnboardingOpen.value = false
@@ -3421,24 +3839,24 @@ class PlayerViewModel @JvmOverloads constructor(
                 _likedTracks.value = localMusicStorage.getLikedTracks()
                 _favoriteTrackIds.value = localMusicStorage.getFavoriteTrackIds()
                 _customPlaylists.value = localMusicStorage.getCustomPlaylists()
-            restoreActiveSyncedPair()
-        if (_followedArtists.value.isNotEmpty()) {
-            refreshFollowedArtistsTracks()
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            com.vybe.music.data.TasteProfileManager.seedIfNeeded(
-                storage = localMusicStorage,
-                likedTracks = _likedTracks.value,
-                followedArtists = _followedArtists.value,
-                selectedGenres = _selectedGenres.value
-            )
-            refreshHomeSmartRecommendations()
-        }
+                _followedArtists.value = localMusicStorage.getFollowedArtists()
+                restoreActiveSyncedPair()
+                if (_followedArtists.value.isNotEmpty()) {
+                    refreshFollowedArtistsTracks()
+                }
                 _playbackStats.value = localMusicStorage.getPlaybackStats()
 
-                localMusicStorage.getSelectedArtists().firstOrNull()?.let {
-                    _selectedArtist.value = it
-                }
+                val unifiedTop = com.vybe.music.data.TasteProfileManager.computeUnifiedTopArtists(
+                    storage = localMusicStorage,
+                    stats = _playbackStats.value,
+                    likedTracks = _likedTracks.value,
+                    followedArtists = _followedArtists.value,
+                    playlistTracks = _customPlaylists.value.flatMap { it.tracks },
+                    selectedArtists = _selectedArtists.value
+                )
+                _personalizedTopArtists.value = unifiedTop
+                _selectedArtist.value = unifiedTop.firstOrNull().orEmpty()
+                refreshHomeSmartRecommendations(forceRefresh = true)
                 generatePersonalizedFeed()
 
                 showBanner("Signed in as ${user.displayName ?: user.email ?: "Google User"}", Icons.Filled.CloudDone)
@@ -3579,9 +3997,9 @@ class PlayerViewModel @JvmOverloads constructor(
                                 _playbackStats.value = updatedStats
                             }
 
-                            // Check Scrobble threshold: at least 30s or 50% of track length if < 60s
+                            // Check Scrobble threshold: at least 20s (or 40% of track length if < 50s)
                             val track = _currentTrack.value
-                            val scrobbleThreshold = if (dur in 1L..59_999L) dur / 2 else 30_000L
+                            val scrobbleThreshold = if (dur in 1L..49_999L) (dur * 0.4f).toLong().coerceAtLeast(5_000L) else 20_000L
                             if (!hasScrobbledCurrentTrack && track != null && currentTrackListenedMs >= scrobbleThreshold) {
                                 hasScrobbledCurrentTrack = true
                                 val scrobbledStats = withContext(Dispatchers.IO) {
@@ -3596,6 +4014,25 @@ class PlayerViewModel @JvmOverloads constructor(
                                     artistDelta = 3.0f,
                                     recordAsRecentlyPlayed = true
                                 )
+                                val updatedTop = com.vybe.music.data.TasteProfileManager.computeUnifiedTopArtists(
+                                    storage = localMusicStorage,
+                                    stats = scrobbledStats,
+                                    likedTracks = _likedTracks.value,
+                                    followedArtists = _followedArtists.value,
+                                    playlistTracks = _customPlaylists.value.flatMap { it.tracks },
+                                    selectedArtists = _selectedArtists.value
+                                )
+                                val previousLead = _selectedArtist.value
+                                _personalizedTopArtists.value = updatedTop
+                                val newLead = updatedTop.firstOrNull().orEmpty()
+                                if (previousLead.isBlank() ||
+                                    !previousLead.equals(newLead, ignoreCase = true) ||
+                                    scrobbledStats.recentTracks.size <= 3
+                                ) {
+                                    _selectedArtist.value = newLead
+                                    refreshHomeSmartRecommendations(forceRefresh = true)
+                                    generatePersonalizedFeed()
+                                }
                                 Log.d("PlayerViewModel", "Recorded valid scrobble for: ${track.title} (listened ${currentTrackListenedMs}ms, threshold ${scrobbleThreshold}ms)")
                             }
                         }
@@ -3613,11 +4050,12 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     private fun recoverFromSilentFreeze(track: Track, resumePosMs: Long, failingHost: String) {
+        val freezeGen = playbackGeneration.get()
         viewModelScope.launch {
             try {
                 val appContext = getApplication<Application>()
                 val curItag = YouTubeAudioExtractor.getCachedTrackItag(track.id)
-                val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(track.id, curItag)
+                val cacheKey = YouTubeAudioExtractor.getCacheKeyForTrack(track.id, curItag, track.mediaUri)
                 VybeMediaCache.evictCacheKey(appContext, cacheKey)
                 VybeMediaCache.evictCacheKey(appContext, track.id)
 
@@ -3650,6 +4088,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 if (!freshUrl.isNullOrBlank() &&
                     !YouTubeAudioExtractor.isPreviewUrl(freshUrl) &&
                     controller != null &&
+                    playbackGeneration.get() == freezeGen &&
                     _currentTrack.value?.id == track.id
                 ) {
                     val upgradedTrack = track.copy(mediaUri = freshUrl)
@@ -3707,6 +4146,8 @@ class PlayerViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         progressJob?.cancel()
+        volumeFadeJob?.cancel()
+        QueuePreloader.cancelPreload("ViewModel cleared")
         videoSwitchJob?.cancel()
         mediaController?.release()
         mediaController = null

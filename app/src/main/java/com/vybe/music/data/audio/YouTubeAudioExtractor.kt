@@ -129,6 +129,7 @@ object YouTubeAudioExtractor {
         .build()
 
     private val gson = Gson()
+    private const val STREAM_CACHE_VERSION = "v7"
     data class CachedStream(val url: String, val expiresAtMillis: Long)
     private val streamUrlCache = ConcurrentHashMap<String, CachedStream>()
     private const val STREAM_CACHE_TTL_MS = 90 * 60 * 1000L // 90 minutes
@@ -141,6 +142,8 @@ object YouTubeAudioExtractor {
 
     private val trackUserAgentMap = ConcurrentHashMap<String, String>()
     private val trackClientNameMap = ConcurrentHashMap<String, String>()
+    private val trackSourceMap = ConcurrentHashMap<String, String>()
+    private val cacheKeyToTrackIdMap = ConcurrentHashMap<String, String>()
     private val trackBlacklistedClientsMap = ConcurrentHashMap<String, MutableSet<String>>()
     private val urlUserAgentMap = ConcurrentHashMap<String, String>()
     private val urlClientNameMap = ConcurrentHashMap<String, String>()
@@ -172,8 +175,64 @@ object YouTubeAudioExtractor {
 
     val REJECTED_UNOFFICIAL_KEYWORDS = listOf(
         "sped up", "speed up", "slowed", "reverb", "nightcore", "8d", "tiktok", "chipmunk",
-        "pitched", "remix", "cover", "karaoke", "instrumental", "lyrics video", "live", "loop", "1 hour"
+        "pitched", "remix", "swag", "mba swag", "dj", "mashup", "unplugged", "acoustic",
+        "reprise", "club mix", "party mix", "radio edit", "extended", "lofi", "lo-fi",
+        "cover", "karaoke", "instrumental", "lyrics video", "live", "loop", "1 hour"
     )
+
+    private val VARIANT_EDITION_KEYWORDS = listOf(
+        "mba swag", "club mix", "party mix", "radio edit", "sped up", "speed up",
+        "slowed", "reverb", "nightcore", "mashup", "unplugged", "acoustic",
+        "reprise", "instrumental", "karaoke", "remix", "swag", "dj",
+        "lofi", "lo-fi", "8d", "cover", "live", "extended"
+    )
+
+    private val EXTRA_BLOCKED_VARIANT_KEYWORDS = setOf(
+        "karaoke", "cover", "tribute", "remix", "mba swag", "swag", "dj", "mashup"
+    )
+
+    fun extractVariantKeywords(text: String): Set<String> {
+        val low = text.lowercase()
+        if (low.isBlank()) return emptySet()
+        return VARIANT_EDITION_KEYWORDS.filterTo(mutableSetOf()) { kw ->
+            Regex("""(?:^|[^\p{L}\p{Nd}])${Regex.escape(kw)}(?:$|[^\p{L}\p{Nd}])""").containsMatchIn(low)
+        }
+    }
+
+    /**
+     * Symmetric Variant-Keyword Gate:
+     * - Rejects ANY candidate introducing variant keywords (remix, mba swag, slowed, sped up, dj, etc.)
+     *   that were NOT explicitly present in requestedTitle.
+     * - Conversely, if requestedTitle explicitly asked for a variant, rejects candidates missing it.
+     */
+    fun passesVariantKeywordGate(
+        requestedTitle: String,
+        candidateTitle: String,
+        candidateExtra: String = ""
+    ): Boolean {
+        val requestedVariants = extractVariantKeywords(requestedTitle)
+        val candidateVariants = extractVariantKeywords(candidateTitle)
+        val extraVariants = extractVariantKeywords(candidateExtra).filter { it in EXTRA_BLOCKED_VARIANT_KEYWORDS }
+
+        if (candidateVariants.any { it !in requestedVariants }) return false
+        if (extraVariants.any { it !in requestedVariants }) return false
+        if (requestedVariants.isNotEmpty() && requestedVariants.none { it in candidateVariants }) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Strict Duration-Match Tolerance Gate:
+     * Rejects candidates whose duration differs from requestedDurationMs by more than
+     * max(±15 seconds, ±12% of track length) when known (> 30s).
+     */
+    fun isDurationWithinTolerance(requestedDurationMs: Long, candidateDurationMs: Long): Boolean {
+        if (requestedDurationMs <= 30_000L || candidateDurationMs <= 0L) return true
+        val diffMs = kotlin.math.abs(candidateDurationMs - requestedDurationMs)
+        val maxAllowedMs = maxOf(15_000L, (requestedDurationMs * 0.12).toLong())
+        return diffMs <= maxAllowedMs
+    }
 
     val VERIFIED_RECORD_LABELS = listOf(
         "t-series", "tseries", "zee music", "sony music", "indie music label", "yrf", "yash raj",
@@ -183,35 +242,36 @@ object YouTubeAudioExtractor {
     )
 
     fun isUnofficialUpload(title: String, artist: String): Boolean {
-        val lowTitle = title.lowercase()
-        val lowArtist = artist.lowercase()
-        for (kw in REJECTED_UNOFFICIAL_KEYWORDS) {
-            if (lowTitle.contains(kw) || lowArtist.contains(kw)) return true
-        }
-        return false
+        return extractVariantKeywords(title).isNotEmpty() ||
+            extractVariantKeywords(artist).any { it in EXTRA_BLOCKED_VARIANT_KEYWORDS }
     }
 
     fun invalidateStream(trackId: String) {
+        val vKey = "${STREAM_CACHE_VERSION}_$trackId"
+        streamUrlCache.remove(vKey)
         streamUrlCache.remove(trackId)
+        audioStreamCache.remove(vKey)
         audioStreamCache.remove(trackId)
         trackCandidatesMap.remove(trackId)
         currentCandidateIndexMap.remove(trackId)
         trackVideoIdCache.remove(trackId)
         trackUserAgentMap.remove(trackId)
         trackClientNameMap.remove(trackId)
+        trackSourceMap.remove(trackId)
     }
 
     fun getCachedStreamUrl(trackId: String): String? {
         val now = System.currentTimeMillis()
-        val cached = streamUrlCache[trackId]
+        val vKey = "${STREAM_CACHE_VERSION}_$trackId"
+        val cached = streamUrlCache[vKey]
         if (cached != null) {
             if (now < cached.expiresAtMillis && !isGoogleVideoUrlExpired(cached.url)) {
                 return cached.url
             } else {
-                streamUrlCache.remove(trackId)
+                streamUrlCache.remove(vKey)
             }
         }
-        val fallback = audioStreamCache[trackId]
+        val fallback = audioStreamCache[vKey]
         if (fallback != null && !isGoogleVideoUrlExpired(fallback)) {
             return fallback
         }
@@ -243,14 +303,9 @@ object YouTubeAudioExtractor {
         requestedArtist: String,
         isRelaxed: Boolean = false
     ): Boolean {
-        if (isUnofficialUpload(candidateTitle, candidateChannel)) {
-            val requestedLower = requestedTitle.lowercase()
-            val hasExplicit = REJECTED_UNOFFICIAL_KEYWORDS.any { kw ->
-                requestedLower.contains(kw) && candidateTitle.lowercase().contains(kw)
-            }
-            if (!hasExplicit) {
-                return false
-            }
+        if (!passesVariantKeywordGate(requestedTitle, candidateTitle, candidateChannel)) {
+            Log.d(TAG, "Rejected YT candidate failing variant gate: '$candidateTitle' for requested '$requestedTitle'")
+            return false
         }
         val titleTokens = normalizeTokens(requestedTitle)
         val artistsList = splitArtists(requestedArtist)
@@ -411,6 +466,8 @@ object YouTubeAudioExtractor {
         formatInfoCache.clear()
         trackCandidatesMap.clear()
         currentCandidateIndexMap.clear()
+        trackSourceMap.clear()
+        cacheKeyToTrackIdMap.clear()
         Log.i(TAG, "Cleared YouTubeAudioExtractor cache")
     }
 
@@ -422,9 +479,35 @@ object YouTubeAudioExtractor {
         return candidates?.getOrNull(currentIdx)?.itag ?: 140
     }
 
-    fun getCacheKeyForTrack(trackId: String, itag: Int = -1): String {
+    fun getTrackIdForCacheKey(cacheKey: String?): String {
+        if (cacheKey.isNullOrBlank()) return ""
+        return cacheKeyToTrackIdMap[cacheKey].orEmpty()
+    }
+
+    fun getCacheKeyForTrack(
+        trackId: String,
+        itag: Int = -1,
+        streamUrl: String? = null,
+        sourceHint: String? = null
+    ): String {
         val effItag = if (itag > 0) itag else getCachedTrackItag(trackId)
-        return "${trackId}_itag_$effItag"
+        val url = streamUrl?.takeIf { it.isNotBlank() && !it.startsWith("https://vybe.cached/") && !it.startsWith("vybe://") }
+            ?: getCachedStreamUrl(trackId).orEmpty()
+        val source = sourceHint?.takeIf { it.isNotBlank() }
+            ?: trackSourceMap[trackId]
+            ?: trackClientNameMap[trackId]
+            ?: urlClientNameMap[url]
+            ?: "net"
+        val key = VybeMediaCache.buildStreamCacheKey(
+            trackId = trackId,
+            source = source,
+            streamUrl = url.ifBlank { "id_$trackId" },
+            itag = effItag
+        )
+        if (trackId.isNotBlank()) {
+            cacheKeyToTrackIdMap[key] = trackId
+        }
+        return key
     }
 
     fun getNextFallbackStream(trackId: String, failedHttpCode: Int = -1): StreamCandidate? {
@@ -454,6 +537,7 @@ object YouTubeAudioExtractor {
             val next = candidates[nextIdx]
             trackUserAgentMap[trackId] = next.userAgent
             trackClientNameMap[trackId] = next.clientName
+            trackSourceMap[trackId] = next.source
             urlUserAgentMap[next.url] = next.userAgent
             urlClientNameMap[next.url] = next.clientName
             formatInfoCache[trackId] = AudioTrackFormatInfo(
@@ -482,19 +566,22 @@ object YouTubeAudioExtractor {
         if (!excludeClient.isNullOrBlank()) {
             blacklistClientForTrack(track.id, excludeClient)
         }
-        val cacheKey = "${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}_${quality.name}"
+        val versionedTrackKey = "${STREAM_CACHE_VERSION}_${track.id}"
+        val cacheKey = "${STREAM_CACHE_VERSION}_${track.id}_${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}_${track.durationMs / 1000L}_${quality.name}"
         val now = System.currentTimeMillis()
         if (forceRefresh) {
             streamUrlCache.remove(cacheKey)
+            streamUrlCache.remove(versionedTrackKey)
             streamUrlCache.remove(track.id)
             audioStreamCache.remove(cacheKey)
+            audioStreamCache.remove(versionedTrackKey)
             audioStreamCache.remove(track.id)
             trackCandidatesMap.remove(track.id)
             currentCandidateIndexMap.remove(track.id)
         } else {
-            val cached = streamUrlCache[cacheKey] ?: streamUrlCache[track.id]
+            val cached = streamUrlCache[cacheKey] ?: streamUrlCache[versionedTrackKey]
             if (cached != null && now < cached.expiresAtMillis && !isGoogleVideoUrlExpired(cached.url)) {
-                Log.d(TAG, "Returning cached 2-hr TTL audio stream for: ${track.title} [${quality.name}]")
+                Log.d(TAG, "Returning cached 90-min TTL ($STREAM_CACHE_VERSION) audio stream for: ${track.title} [${quality.name}]")
                 return@withContext cached.url
             }
         }
@@ -502,11 +589,12 @@ object YouTubeAudioExtractor {
         val candidatesList = mutableListOf<StreamCandidate>()
 
         // 1. Direct official studio 320kbps audio extraction with DES stream decryption (High-Fi 320kbps Studio Master)
-        // Strictly prioritized first for clean studio quality, instant seeking, and zero 403 buffer stalls
-        val isExplicitYouTubeVideo = track.album.startsWith("YouTube") || track.album.contains("Uploaded by")
-        if (!isExplicitYouTubeVideo && !isClientBlacklisted(track.id, "STUDIO_320")) {
+        // Strictly gated by variant-keyword check, strict title+artist check, and duration tolerance check so wrong songs NEVER match.
+        val isUploadedVariantOnly = track.album.contains("Uploaded by", ignoreCase = true) ||
+            extractVariantKeywords(track.title).isNotEmpty()
+        if (!isUploadedVariantOnly && !isClientBlacklisted(track.id, "STUDIO_320")) {
             try {
-                val directStream = resolveOfficialStudioStream(track.title, track.artist)
+                val directStream = resolveOfficialStudioStream(track.title, track.artist, track.durationMs)
                 if (!directStream.isNullOrBlank()) {
                     candidatesList.add(
                         StreamCandidate(
@@ -556,6 +644,37 @@ object YouTubeAudioExtractor {
             Log.w(TAG, "YouTube adaptive audio extraction error for '${track.title}': ${e.message}")
         }
 
+        // 2b. Fallback: If an explicit YouTube track (e.g. from a user playlist whose specific videoId
+        // hit LOGIN_REQUIRED + HTTP 403) produced zero YouTube streams, try official studio 320kbps extraction
+        // using both raw metadata and split "Artist - Title" parsing before giving up.
+        if (candidatesList.isEmpty() && !isClientBlacklisted(track.id, "STUDIO_320")) {
+            val (parsedTitle, parsedArtist) = parseSearchTitleAndArtist(track.title, track.artist)
+            val studioFallbackUrl = try {
+                resolveOfficialStudioStream(track.title, track.artist, track.durationMs)
+                    ?: if (parsedTitle != track.title || parsedArtist != track.artist) {
+                        resolveOfficialStudioStream(parsedTitle, parsedArtist, track.durationMs)
+                    } else null
+            } catch (e: Exception) {
+                Log.w(TAG, "Last-resort studio stream fallback failed for '${track.title}': ${e.message}")
+                null
+            }
+            if (!studioFallbackUrl.isNullOrBlank()) {
+                candidatesList.add(
+                    StreamCandidate(
+                        url = studioFallbackUrl,
+                        itag = 141,
+                        mimeType = "audio/mp4",
+                        bitrate = 320,
+                        sampleRate = 44100,
+                        source = "STUDIO_320",
+                        label = "AAC • 320 kbps • 44.1 kHz",
+                        clientName = "STUDIO_320",
+                        userAgent = ""
+                    )
+                )
+            }
+        }
+
         // 3. Fall back to existing track mediaUri ONLY if it is a genuine full-length stream, NEVER a 30s preview and NEVER an expired googlevideo URL
         if (track.mediaUri.isNotBlank() && !isPreviewUrl(track.mediaUri) && !isGoogleVideoUrlExpired(track.mediaUri)) {
             val is320 = track.mediaUri.contains("_320")
@@ -597,11 +716,12 @@ object YouTubeAudioExtractor {
         val chosen = validAudioCandidates.first()
         val ttl = System.currentTimeMillis() + STREAM_CACHE_TTL_MS
         streamUrlCache[cacheKey] = CachedStream(chosen.url, ttl)
-        streamUrlCache[track.id] = CachedStream(chosen.url, ttl)
+        streamUrlCache[versionedTrackKey] = CachedStream(chosen.url, ttl)
         audioStreamCache[cacheKey] = chosen.url
-        audioStreamCache[track.id] = chosen.url
+        audioStreamCache[versionedTrackKey] = chosen.url
         trackUserAgentMap[track.id] = chosen.userAgent
         trackClientNameMap[track.id] = chosen.clientName
+        trackSourceMap[track.id] = chosen.source
         urlUserAgentMap[chosen.url] = chosen.userAgent
         urlClientNameMap[chosen.url] = chosen.clientName
         formatInfoCache[track.id] = AudioTrackFormatInfo(
@@ -621,11 +741,14 @@ object YouTubeAudioExtractor {
         quality: AudioQuality = AudioQuality.MAX,
         forceRefresh: Boolean = false
     ): List<StreamCandidate> = withContext(Dispatchers.IO) {
-        val cacheKey = "${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}_${quality.name}"
+        val versionedTrackKey = "${STREAM_CACHE_VERSION}_${track.id}"
+        val cacheKey = "${STREAM_CACHE_VERSION}_${track.id}_${track.title.trim().lowercase()}_${track.artist.trim().lowercase()}_${track.durationMs / 1000L}_${quality.name}"
         if (forceRefresh) {
             streamUrlCache.remove(cacheKey)
+            streamUrlCache.remove(versionedTrackKey)
             streamUrlCache.remove(track.id)
             audioStreamCache.remove(cacheKey)
+            audioStreamCache.remove(versionedTrackKey)
             audioStreamCache.remove(track.id)
             trackCandidatesMap.remove(track.id)
             currentCandidateIndexMap.remove(track.id)
@@ -732,7 +855,7 @@ object YouTubeAudioExtractor {
         val vMatcher = visitorPattern.matcher(watchHtml)
         val visitorData = if (vMatcher.find()) vMatcher.group(1) else null
 
-        // Step 2: Try InnerTube clients in priority order: ANDROID_VR -> TVHTML5 -> IOS -> WEB_REMIX
+        // Step 2: Try InnerTube clients in priority order: ANDROID_VR -> IOS -> ANDROID -> TVHTML5 -> WEB_REMIX
         for (client in INNER_TUBE_CLIENTS) {
             if (client.name == excludeClient || isClientBlacklisted(track.id, client.name)) {
                 Log.d(TAG, "Skipping excluded/blacklisted client '${client.name}' for track '${track.id}'")
@@ -746,7 +869,55 @@ object YouTubeAudioExtractor {
             }
         }
 
+        // Step 3: If an explicit videoId failed all available InnerTube clients (e.g. LOGIN_REQUIRED / HTTP 403
+        // on a fan-uploaded video), search InnerTube by clean title + artist for an unblocked official candidate.
+        if (directId != null) {
+            val (cleanTitle, cleanArtist) = parseSearchTitleAndArtist(track.title, track.artist)
+            val targetDurSec = (track.durationMs / 1000).toInt()
+            val altCandidate = searchInnerTubeSongs(cleanTitle, cleanArtist, targetDurSec)
+                ?.takeIf { it.videoId != directId }
+                ?: searchCandidates("$cleanTitle $cleanArtist official audio", cleanTitle, cleanArtist, targetDurSec, isRelaxed = true)
+                    ?.takeIf { it.videoId != directId }
+                ?: searchCandidates("$cleanTitle $cleanArtist", cleanTitle, cleanArtist, targetDurSec, isRelaxed = true)
+                    ?.takeIf { it.videoId != directId }
+
+            if (altCandidate != null) {
+                Log.i(TAG, "Trying alternate unblocked InnerTube videoId '${altCandidate.videoId}' for failed directId '$directId' ('${track.title}')")
+                for (client in INNER_TUBE_CLIENTS) {
+                    if (client.name == excludeClient || isClientBlacklisted(track.id, client.name)) continue
+                    val altStreams = fetchStreamsWithClient(altCandidate.videoId, visitorData, client, quality)
+                    if (altStreams.isNotEmpty()) {
+                        trackVideoIdCache[track.id] = altCandidate.videoId
+                        candidateDetailsCache[altCandidate.videoId] = altCandidate
+                        Log.i(TAG, "Recovered alternate stream (${altStreams.size} streams) using '${client.name}' on '${altCandidate.videoId}'")
+                        return altStreams
+                    }
+                }
+            }
+        }
+
         return emptyList()
+    }
+
+    /**
+     * Splits YouTube-style "Artist - Song Title" headlines and ignores channel uploader names
+     * so fallback searches hit official studio / InnerTube Music tracks cleanly.
+     */
+    private fun parseSearchTitleAndArtist(rawTitle: String, rawArtist: String): Pair<String, String> {
+        val stripped = rawTitle
+            .replace(Regex("""\[[^\]]*\]|\([^)]*(lyrics|audio|video|hd|4k|official)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val parts = stripped.split(Regex("""\s+[-–—]\s+"""), limit = 2)
+        return if (parts.size == 2 && parts[0].trim().isNotBlank() && parts[1].trim().isNotBlank()) {
+            parts[1].trim() to parts[0].trim()
+        } else {
+            val cleanArtist = if (rawArtist.contains("views", ignoreCase = true) || rawArtist.equals("YouTube", ignoreCase = true)) {
+                ""
+            } else {
+                rawArtist.trim()
+            }
+            (stripped.ifBlank { rawTitle }) to cleanArtist
+        }
     }
 
     private fun fetchStreamsWithClient(
@@ -894,19 +1065,19 @@ object YouTubeAudioExtractor {
 
         if (audioCandidates.isEmpty()) return emptyList()
 
-        // Sort audio streams prioritizing stable, pristine full-length streams (141 M4A/AAC > Format 18 progressive MP4 > 140/251 adaptive)
+        // Sort audio streams prioritizing high-bitrate studio clarity (141 / 774 >=220kbps -> 251 Opus 48kHz -> 140 AAC -> 250 -> 18 fallback)
         return when (quality) {
             AudioQuality.MAX, AudioQuality.HIGH -> {
                 audioCandidates.sortedWith(
                     compareByDescending<AdaptiveAudioStream> { stream ->
                         val effBitrate = if (stream.averageBitrate > 0) stream.averageBitrate else stream.bitrate
-                        when (stream.itag) {
-                            141 -> 130_000_000 + effBitrate // Top: M4A/AAC 256-320kbps
-                            18 -> 125_000_000 + effBitrate  // Format 18: Progressive MP4 (no 1MB cutoff, continuous play)
-                            140 -> 120_000_000 + effBitrate // M4A/AAC 128kbps
-                            251 -> 100_000_000 + effBitrate // Opus adaptive audio (~160kbps)
-                            250 -> 40_000_000 + effBitrate
-                            else -> effBitrate
+                        when {
+                            stream.itag == 141 || stream.itag == 774 || effBitrate >= 220_000 -> 140_000_000 + effBitrate
+                            stream.itag == 251 || (stream.isOpus && effBitrate >= 115_000) -> 125_000_000 + effBitrate
+                            stream.itag == 140 -> 110_000_000 + effBitrate
+                            stream.itag == 250 -> 40_000_000 + effBitrate
+                            stream.itag == 18 -> 10_000_000 + effBitrate // Progressive 360p fallback only when audio-only absent
+                            else -> 50_000_000 + effBitrate
                         }
                     }
                 )
@@ -1029,14 +1200,24 @@ object YouTubeAudioExtractor {
         }
 
         if (targetDurationSeconds > 30) {
-            val closeMatch = candidates.filter { it.durationSeconds > 0 && Math.abs(it.durationSeconds - targetDurationSeconds) <= 15 }
+            val targetMs = targetDurationSeconds * 1000L
+            val closeMatch = candidates.filter {
+                it.durationSeconds > 0 && isDurationWithinTolerance(targetMs, it.durationSeconds * 1000L)
+            }
             if (closeMatch.isNotEmpty()) {
                 val best = closeMatch.maxByOrNull { it.score }
                 if (best != null) {
-                    Log.i(TAG, "YTM exact duration match: ${best.videoId} '${best.title}' (${best.durationSeconds}s vs target ${targetDurationSeconds}s)")
+                    Log.i(TAG, "YTM duration-matched candidate: ${best.videoId} '${best.title}' (${best.durationSeconds}s vs target ${targetDurationSeconds}s)")
                     return best
                 }
             }
+            // Reject wrong-version duration mismatches; only keep unknown-duration items if any exist
+            val unknownDurOnly = candidates.filter { it.durationSeconds <= 0 }
+            if (unknownDurOnly.isEmpty()) {
+                Log.w(TAG, "Rejected all YTM candidates failing duration gate (target=${targetDurationSeconds}s)")
+                return null
+            }
+            return unknownDurOnly.maxByOrNull { it.score }
         }
 
         val best = candidates.maxByOrNull { it.score }
@@ -1133,10 +1314,15 @@ object YouTubeAudioExtractor {
         }
 
         if (targetDurationSeconds > 30) {
-            val closeMatch = candidates.filter { it.durationSeconds > 0 && Math.abs(it.durationSeconds - targetDurationSeconds) <= 15 }
+            val targetMs = targetDurationSeconds * 1000L
+            val closeMatch = candidates.filter {
+                it.durationSeconds > 0 && isDurationWithinTolerance(targetMs, it.durationSeconds * 1000L)
+            }
             if (closeMatch.isNotEmpty()) {
                 return closeMatch.maxByOrNull { it.score }
             }
+            val unknownDurOnly = candidates.filter { it.durationSeconds <= 0 }
+            return unknownDurOnly.maxByOrNull { it.score }
         }
 
         return candidates.maxByOrNull { it.score }
@@ -1193,42 +1379,119 @@ object YouTubeAudioExtractor {
         }
     }
 
-    private suspend fun resolveOfficialStudioStream(title: String, artist: String): String? {
-        val searchQuery = "$title $artist".trim()
-        val response = withTimeoutOrNull(3500L) {
-            MusicApiService.instance.searchDirectSaavn(query = searchQuery, limit = 6)
-        } ?: return null
+    private fun unescapeHtmlEntities(text: String): String {
+        return text
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .trim()
+    }
 
-        val results = response.results.orEmpty()
-        if (results.isEmpty()) return null
+    private suspend fun resolveOfficialStudioStream(
+        title: String,
+        artist: String,
+        expectedDurationMs: Long = 0L
+    ): String? {
+        val cleanTitle = unescapeHtmlEntities(title).lowercase().trim()
+        val reqTitleTokens = normalizeTokens(cleanTitle)
+        val requestedArtists = splitArtists(unescapeHtmlEntities(artist))
+            .filter { a ->
+                val low = a.lowercase().trim()
+                low.isNotBlank() && low != "unknown" && low != "unknown artist" && low != "youtube" && low != "various artists"
+            }
+        val cleanArtist = requestedArtists.firstOrNull()?.lowercase()?.trim().orEmpty()
 
-        val cleanTitle = title.lowercase().trim()
-        val cleanArtist = artist.lowercase()
-            .split(",", "&", "feat.", "ft.", "x", "/")
-            .firstOrNull()?.trim() ?: artist.lowercase()
+        fun artistMatchesStrict(itemArtistRaw: String, itemAlbumRaw: String): Boolean {
+            if (requestedArtists.isEmpty()) return true
+            val candArtistNorm = unescapeHtmlEntities(itemArtistRaw).lowercase()
+            val candAlbumNorm = unescapeHtmlEntities(itemAlbumRaw).lowercase()
+            val haystack = "$candArtistNorm $candAlbumNorm"
+            return requestedArtists.any { reqA ->
+                val aTokens = normalizeTokens(reqA)
+                val lowReq = reqA.lowercase().trim()
+                (lowReq.length >= 3 && candArtistNorm.contains(lowReq)) ||
+                    (aTokens.isNotEmpty() && aTokens.all { tok -> haystack.contains(tok) })
+            }
+        }
 
-        val bestMatch = results.firstOrNull { item ->
-            val itemTitle = (item.song ?: "").lowercase()
-            val itemArtist = (item.primaryArtists ?: "").lowercase()
+        fun pickVerifiedMatch(results: List<com.vybe.music.data.api.JioSaavnDirectSongDto>): com.vybe.music.data.api.JioSaavnDirectSongDto? {
+            val validCandidates = results.filter { item ->
+                val itemTitle = unescapeHtmlEntities(item.song ?: "")
+                val itemArtist = unescapeHtmlEntities(item.primaryArtists ?: item.singers ?: "")
+                val itemAlbum = unescapeHtmlEntities(item.album ?: "")
+                val itemDurMs = (item.duration?.toLongOrNull() ?: 0L) * 1000L
 
-            val titleMatches = itemTitle.contains(cleanTitle) || cleanTitle.contains(itemTitle)
-            val artistMatches = itemArtist.contains(cleanArtist) || cleanArtist.contains(itemArtist)
-            val isOfficial = !itemArtist.contains("tribute") &&
-                    !itemTitle.contains("karaoke") &&
-                    !itemTitle.contains("cover") &&
-                    !itemArtist.contains("cover")
+                if (itemTitle.isBlank()) return@filter false
 
-            titleMatches && artistMatches && isOfficial
-        } ?: results.firstOrNull { item ->
-            val itemTitle = (item.song ?: "").lowercase()
-            val itemArtist = (item.primaryArtists ?: "").lowercase()
-            val titleMatches = itemTitle.contains(cleanTitle) || cleanTitle.contains(itemTitle)
-            val isOfficial = !itemTitle.contains("karaoke") &&
-                    !itemTitle.contains("cover") &&
-                    !itemArtist.contains("tribute")
-            titleMatches && isOfficial
-        } ?: return null
+                if (!passesVariantKeywordGate(title, itemTitle, "$itemArtist $itemAlbum")) {
+                    Log.d(TAG, "STUDIO_320 rejected variant mismatch: '$itemTitle' for requested '$title'")
+                    return@filter false
+                }
 
+                if (expectedDurationMs > 30_000L && itemDurMs > 0L && !isDurationWithinTolerance(expectedDurationMs, itemDurMs)) {
+                    Log.d(TAG, "STUDIO_320 rejected duration mismatch: '$itemTitle' (${itemDurMs / 1000}s vs ${expectedDurationMs / 1000}s)")
+                    return@filter false
+                }
+
+                val lowItemArtist = itemArtist.lowercase()
+                val lowItemTitle = itemTitle.lowercase()
+                val isNotTribute = !lowItemArtist.contains("tribute") && !itemAlbum.lowercase().contains("tribute")
+                if (!isNotTribute) return@filter false
+
+                // Strict title match: all normalized tokens must match (no accidental 1-word substring hits)
+                val candTitleTokens = normalizeTokens(itemTitle)
+                val titleMatches = if (reqTitleTokens.isNotEmpty() && candTitleTokens.isNotEmpty()) {
+                    reqTitleTokens.all { tok -> candTitleTokens.contains(tok) } &&
+                        (candTitleTokens.size <= reqTitleTokens.size + 3 || lowItemTitle.startsWith(cleanTitle))
+                } else {
+                    lowItemTitle == cleanTitle
+                }
+                if (!titleMatches) return@filter false
+
+                // Strict artist match: NEVER accept a cover/unrelated artist based purely on duration similarity
+                if (!artistMatchesStrict(itemArtist, itemAlbum)) {
+                    Log.d(TAG, "STUDIO_320 rejected artist mismatch: '$itemTitle' by '$itemArtist' (expected '$artist')")
+                    return@filter false
+                }
+                true
+            }
+
+            return validCandidates.maxByOrNull { item ->
+                val lowTitle = unescapeHtmlEntities(item.song ?: "").lowercase()
+                val durDiffSec = if (expectedDurationMs > 30_000L) {
+                    val d = (item.duration?.toLongOrNull() ?: 0L) * 1000L
+                    if (d > 0L) (kotlin.math.abs(d - expectedDurationMs) / 1000L).toInt() else 10
+                } else 0
+                var s = 100 - durDiffSec
+                if (lowTitle == cleanTitle) s += 50
+                if (cleanArtist.isNotBlank() && unescapeHtmlEntities(item.primaryArtists ?: "").lowercase().contains(cleanArtist)) s += 40
+                s
+            }
+        }
+
+        val combinedQuery = "$title $artist".trim()
+        val combinedResults = withTimeoutOrNull(5000L) {
+            MusicApiService.instance.searchDirectSaavn(query = combinedQuery, limit = 10)
+        }?.results.orEmpty()
+
+        var bestMatch = if (combinedResults.isNotEmpty()) pickVerifiedMatch(combinedResults) else null
+
+        // Some studio indexes rank a remix higher when queried with only one of several primary artists;
+        // fallback to title-only query (strictly filtered by variant, duration, title tokens, and artist gates).
+        if (bestMatch == null && title.trim().isNotBlank() && !combinedQuery.equals(title.trim(), ignoreCase = true)) {
+            val titleOnlyResults = withTimeoutOrNull(5000L) {
+                MusicApiService.instance.searchDirectSaavn(query = title.trim(), limit = 10)
+            }?.results.orEmpty()
+            if (titleOnlyResults.isNotEmpty()) {
+                bestMatch = pickVerifiedMatch(titleOnlyResults)
+            }
+        }
+
+        if (bestMatch == null) return null
+
+        Log.i(TAG, "STUDIO_320 accepted verified match: '${bestMatch.song}' by '${bestMatch.primaryArtists}' (${bestMatch.duration}s for requested ${expectedDurationMs / 1000}s)")
         val encrypted = bestMatch.encryptedMediaUrl ?: return null
         return decryptDesUrl(encrypted)
     }

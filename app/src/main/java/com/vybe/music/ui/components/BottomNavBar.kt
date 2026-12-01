@@ -49,8 +49,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.vybe.music.utils.VybeHaptics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -275,7 +277,7 @@ fun BottomNavBar(
     accentColor: Color? = null,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val density = LocalDensity.current
 
     val items = remember {
@@ -369,7 +371,7 @@ fun BottomNavBar(
                                         isCollapsedPressed = false
                                     },
                                     onTap = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        VybeHaptics.tick(context)
                                         onExpandClick()
                                     }
                                 )
@@ -482,7 +484,7 @@ fun BottomNavBar(
                                                     isTabPressed = false
                                                 },
                                                 onTap = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    VybeHaptics.tick(context)
                                                     onTabSelected(item.tab)
                                                 }
                                             )

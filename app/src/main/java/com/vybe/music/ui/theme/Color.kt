@@ -18,7 +18,7 @@ val TextPrimary = Color(0xFFFFFFFF)
 val TextSecondary = Color(0xFFB3B3B3)
 val TextMuted = Color(0xFF757575)
 
-// Accents
-val VybeGreen = Color(0xFF1ED760)
+// Accents (Pure White Monochrome)
+val VybeGreen = Color(0xFFFFFFFF)
 val VybeAccent = Color(0xFFFFFFFF)
 val HeartActive = Color(0xFFFF2D55)

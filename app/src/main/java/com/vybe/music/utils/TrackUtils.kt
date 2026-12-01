@@ -12,12 +12,12 @@ object TrackUtils {
      */
     fun normalizeTrackKey(title: String, artist: String): String {
         val normalizedTitle = title.lowercase(Locale.ROOT)
-            .replace(Regex("(?i)\\s*-\\s*(ep|single|album|soundtrack|from.*)"), "")
             .replace(Regex("\\(.*?\\)|\\[.*?\\]"), "")
+            .replace(Regex("(?i)\\s*-\\s*(ep|single|album|soundtrack|from.*|remaster(ed)?.*|live.*|acoustic.*|version.*|deluxe.*|radio\\s*edit.*|mix.*)"), "")
             .replace(Regex("[^a-z0-9]"), "")
 
         val primaryArtist = artist.lowercase(Locale.ROOT)
-            .split(",", "&", "feat.", "feat", "ft.", "ft", "featuring", " x ", "/", "with", "•")
+            .split(",", "&", "feat.", "feat", "ft.", "ft", "featuring", " x ", "/", "with", "•", ";")
             .firstOrNull()?.trim()
             ?.replace(Regex("[^a-z0-9]"), "")
             ?: ""

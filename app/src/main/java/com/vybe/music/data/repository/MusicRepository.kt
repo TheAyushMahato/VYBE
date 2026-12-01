@@ -44,14 +44,27 @@ class MusicRepositoryImpl(
 
         private val gson = Gson()
 
-        private val PENALIZED_SEARCH_TERMS = listOf(
-            "(live", "live at", "live from", "live in", "in concert", "home session",
-            "punk goes pop", "karaoke", "cover", "dubstep", "sped up", "slowed", "tribute"
+        private val VARIANT_PENALTY_KEYWORDS = listOf(
+            "mba swag", "club mix", "party mix", "radio edit", "sped up", "speed up",
+            "slowed", "reverb", "nightcore", "mashup", "unplugged", "acoustic",
+            "reprise", "instrumental", "karaoke", "remix", "swag", "dj",
+            "lofi", "lo-fi", "8d", "cover", "live", "extended", "dubstep",
+            "punk goes pop", "tribute", "home session", "in concert"
         )
 
         private val ALLOWED_SEARCH_INTENTS = listOf(
-            "live", "concert", "acoustic", "remix", "cover", "session"
+            "mba swag", "club mix", "party mix", "radio edit", "sped up", "speed up",
+            "slowed", "reverb", "nightcore", "mashup", "unplugged", "acoustic",
+            "reprise", "instrumental", "karaoke", "remix", "swag", "dj",
+            "lofi", "lo-fi", "8d", "cover", "live", "extended", "concert", "session"
         )
+
+        private fun extractQueryVariantKeywords(text: String): Set<String> {
+            val low = text.lowercase()
+            return VARIANT_PENALTY_KEYWORDS.filterTo(mutableSetOf()) { kw ->
+                Regex("""(?:^|[^\p{L}\p{Nd}])${Regex.escape(kw)}(?:$|[^\p{L}\p{Nd}])""").containsMatchIn(low)
+            }
+        }
 
         private val SEARCH_STOPWORDS = setOf(
             "the", "a", "an", "and", "or", "by", "in", "of", "to", "on", "at", "for", "with", "from",
@@ -94,15 +107,16 @@ class MusicRepositoryImpl(
         }
 
         private fun parseDurationSeconds(durationText: String): Long {
-            if (durationText.isBlank()) return 210_000L
-            val parts = durationText.trim().split(":").mapNotNull { it.trim().toLongOrNull() }
+            val clean = durationText.trim()
+            if (clean.isBlank() || !clean.contains(":")) return 0L
+            val parts = clean.split(":").mapNotNull { it.trim().toLongOrNull() }
+            if (parts.size < 2 || parts.size > 3) return 0L
             val seconds = when (parts.size) {
-                1 -> parts[0]
                 2 -> parts[0] * 60L + parts[1]
                 3 -> parts[0] * 3600L + parts[1] * 60L + parts[2]
-                else -> 210L
+                else -> 0L
             }
-            return (seconds * 1000L).coerceAtLeast(30_000L)
+            return if (seconds > 0L) seconds * 1000L else 0L
         }
     }
 
@@ -362,7 +376,7 @@ class MusicRepositoryImpl(
                     .split(Regex("""[^\p{L}\p{Nd}]+"""))
                     .filter { it.length > 1 && it !in SEARCH_STOPWORDS }
 
-                val hasAllowedIntent = ALLOWED_SEARCH_INTENTS.any { queryLower.contains(it) }
+                val requestedVariants = extractQueryVariantKeywords(queryLower)
                 val officialTracks = saavnTracks + ytmTracks
                 val hasOfficialStrongMatch = officialTracks.any { isStrongQueryMatch(it, cleanQuery) }
 
@@ -375,9 +389,12 @@ class MusicRepositoryImpl(
 
                     var score = 100
 
-                    // Exact title match boost
+                    // Exact title match boost (favor clean original version over variant sub-editions)
+                    val trackTitleVariants = extractQueryVariantKeywords("$titleLower $rawTitleLower")
                     if (titleLower == queryLower || rawTitleLower == queryLower) {
-                        score += 80
+                        score += 140
+                    } else if ((titleLower.startsWith(queryLower) || rawTitleLower.startsWith(queryLower)) && trackTitleVariants.isEmpty()) {
+                        score += 85
                     } else if (titleLower.startsWith(queryLower) || rawTitleLower.startsWith(queryLower)) {
                         score += 50
                     } else if (titleLower.contains(queryLower) || rawTitleLower.contains(queryLower)) {
@@ -447,11 +464,22 @@ class MusicRepositoryImpl(
                         score += 15
                     }
 
-                    if (!hasAllowedIntent) {
-                        for (pen in PENALIZED_SEARCH_TERMS) {
-                            if (titleLower.contains(pen) || albumLower.contains(pen) || rawTitleLower.contains(pen)) {
-                                score -= 80
-                            }
+                    val trackVariants = extractQueryVariantKeywords("$titleLower $albumLower $rawTitleLower")
+                    if (requestedVariants.isEmpty()) {
+                        // Strongly penalize unrequested remixes, MBA Swag, DJ, sped up, slowed, etc.
+                        val unrequestedCount = trackVariants.size
+                        if (unrequestedCount > 0) {
+                            score -= (240 * unrequestedCount)
+                        } else if (track.durationMs >= 210_000L && titleLower == queryLower) {
+                            score += 40
+                        }
+                    } else {
+                        // User explicitly searched for a remix / slowed / unplugged / swag version
+                        val matchedRequested = trackVariants.count { it in requestedVariants }
+                        if (matchedRequested > 0) {
+                            score += 180 * matchedRequested
+                        } else {
+                            score -= 140
                         }
                     }
 
@@ -626,19 +654,37 @@ class MusicRepositoryImpl(
                                     parts.add(t)
                                 }
                             }
-                            if (parts.isNotEmpty()) {
-                                artist = parts[0]
+                            val durationRegex = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
+                            val detectedDur = parts.lastOrNull { durationRegex.matches(it.trim()) }
+                            if (detectedDur != null) {
+                                durationText = detectedDur.trim()
                             }
-                            if (parts.size >= 3) {
-                                album = parts[1]
-                                durationText = parts[2]
-                            } else if (parts.size == 2) {
-                                if (parts[1].contains(":")) {
-                                    durationText = parts[1]
-                                } else {
-                                    album = parts[1]
-                                }
+                            val metaParts = parts.filter {
+                                val tr = it.trim()
+                                !durationRegex.matches(tr) &&
+                                    !tr.equals("Song", ignoreCase = true) &&
+                                    !tr.equals("Video", ignoreCase = true) &&
+                                    !tr.endsWith("views", ignoreCase = true) &&
+                                    !tr.endsWith("plays", ignoreCase = true)
                             }
+                            if (metaParts.isNotEmpty()) {
+                                artist = metaParts[0]
+                            }
+                            if (metaParts.size >= 2) {
+                                album = metaParts[1]
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                if (durationText.isBlank()) {
+                    try {
+                        val fixedCols = r.getAsJsonArray("fixedColumns")
+                        if (fixedCols != null && fixedCols.size() > 0) {
+                            durationText = fixedCols.get(0).asJsonObject
+                                .getAsJsonObject("musicResponsiveListItemFixedColumnRenderer")
+                                ?.getAsJsonObject("text")
+                                ?.getAsJsonArray("runs")?.get(0)?.asJsonObject?.get("text")?.asString ?: ""
                         }
                     } catch (_: Exception) {}
                 }

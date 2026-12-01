@@ -68,6 +68,7 @@ import com.vybe.music.model.AudioQuality
 import com.vybe.music.ui.components.bouncyClickable
 import com.vybe.music.ui.theme.AmoledBlack
 import com.vybe.music.ui.theme.PureWhite
+import com.vybe.music.utils.VybeHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -473,7 +474,7 @@ fun DataStorageScreen(
                             text = "Music/VYBE/ (Device Internal Storage)",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFF81D4FA)
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -778,7 +779,7 @@ fun AboutSystemScreen(
                         .clip(RoundedCornerShape(26.dp))
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0xFF24242A), Color(0xFF121214))
+                                listOf(Color(0xFF242424), Color(0xFF121212))
                             )
                         )
                         .padding(24.dp),
@@ -994,6 +995,7 @@ private fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     shape: Shape
 ) {
+    val context = LocalContext.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1021,10 +1023,13 @@ private fun SettingsToggleRow(
             }
             Switch(
                 checked = isChecked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = { checked ->
+                    VybeHaptics.tick(context)
+                    onCheckedChange(checked)
+                },
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = PureWhite,
-                    checkedTrackColor = Color(0xFF388E3C),
+                    checkedThumbColor = Color.Black,
+                    checkedTrackColor = PureWhite,
                     uncheckedThumbColor = Color(0xFF8E8E93),
                     uncheckedTrackColor = Color(0xFF262626)
                 )

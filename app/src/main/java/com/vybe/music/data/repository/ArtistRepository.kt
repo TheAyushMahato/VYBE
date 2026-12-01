@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.vybe.music.data.LocalMusicStorage
+import com.vybe.music.data.TasteProfileManager
 import com.vybe.music.model.ArtistAlbum
 import com.vybe.music.model.ArtistDetail
 import com.vybe.music.model.ArtistSummary
@@ -269,123 +270,135 @@ object ArtistRepository {
         )
     )
 
-    fun getInitialSpotlightArtists(): List<ArtistSummary> {
-        return listOf(
-            ArtistSummary(
-                name = "The Weeknd",
-                imageUrl = "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg",
-                genre = "R&B / Synthwave",
-                topTrackTitle = "One Of The Girls"
-            ),
-            ArtistSummary(
-                name = "Dua Lipa",
-                imageUrl = "https://c.saavncdn.com/artists/Dua_Lipa_004_20231120090922_500x500.jpg",
-                genre = "Nu-Disco / Pop",
-                topTrackTitle = "Levitating"
-            ),
-            ArtistSummary(
-                name = "Taylor Swift",
-                imageUrl = "https://c.saavncdn.com/artists/Taylor_Swift_500x500.jpg",
-                genre = "Pop / Singer-Songwriter",
-                topTrackTitle = "Cruel Summer"
-            ),
-            ArtistSummary(
-                name = "Billie Eilish",
-                imageUrl = "https://c.saavncdn.com/artists/Billie_Eilish_004_20240520063200_500x500.jpg",
-                genre = "Alt-Pop / Indie",
-                topTrackTitle = "Birds of a Feather"
-            ),
-            ArtistSummary(
-                name = "Bruno Mars",
-                imageUrl = "https://cdn-images.dzcdn.net/images/artist/90f0b5b11df4f87ee878f38569b5995b/500x500-000000-80-0-0.jpg",
-                genre = "Pop / Funk / R&B",
-                topTrackTitle = "That's What I Like"
-            )
-        )
-    }
+    fun getInitialSpotlightArtists(): List<ArtistSummary> = emptyList()
 
     suspend fun getTopGlobalTrendingArtists(
         storage: LocalMusicStorage? = null,
         musicRepository: MusicRepository? = null,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        affinityArtists: List<String> = emptyList()
     ): List<ArtistSummary> = withContext(Dispatchers.IO) {
-        // 1. Check 24-hour local storage cache
+        val cleanAffinity = affinityArtists.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
+
+        val explicitAffinitySet = cleanAffinity.map { it.lowercase() }.toSet()
+
+        // 1. Check 24-hour user-scoped cache (only if cache reflects user's current top artist & allowed scripts)
         if (!forceRefresh && storage != null) {
             val cached = storage.getCachedSpotlightArtists()
-            if (!cached.isNullOrEmpty() && cached.size >= 5) {
-                Log.d(TAG, "Loaded 5 Global Spotlight Artists from 24-hr cache: ${cached.map { it.name }}")
-                return@withContext cached
+            val cleanCached = cached?.filter { TasteProfileManager.isAllowedSpotlightScript(it.name, explicitAffinitySet) }.orEmpty()
+            val matchesTop = cleanAffinity.isEmpty() ||
+                cleanCached.any { c -> cleanAffinity.take(3).any { a -> c.name.equals(a, ignoreCase = true) } }
+            if (cleanCached.size >= 5 && matchesTop) {
+                Log.d(TAG, "Loaded 5 Spotlight Artists from 24-hr cache: ${cleanCached.map { it.name }}")
+                return@withContext cleanCached
             }
         }
 
         val resolved = mutableListOf<ArtistSummary>()
 
-        // 2. Fetch live Deezer Global Artists Chart (limit 15 so we have plenty of candidates to filter for high-res images)
-        try {
-            val chartUrl = "https://api.deezer.com/chart/0/artists?limit=15"
-            val request = Request.Builder()
-                .url(chartUrl)
-                .header("User-Agent", "Mozilla/5.0")
-                .build()
-
-            val responseBody = httpClient.newCall(request).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
-            }
-
-            if (!responseBody.isNullOrBlank()) {
-                val json = gson.fromJson(responseBody, JsonObject::class.java)
-                val data = json.getAsJsonArray("data")
-                if (data != null) {
-                    for (elem in data) {
-                        if (resolved.size >= 5) break
-                        if (!elem.isJsonObject) continue
-                        val obj = elem.asJsonObject
-                        val name = obj.get("name")?.asString?.trim() ?: continue
-                        if (name.isBlank()) continue
-
-                        // Extract high-res picture URL (picture_xl -> picture_big -> picture_medium)
-                        val picXl = obj.get("picture_xl")?.asString
-                        val picBig = obj.get("picture_big")?.asString
-                        val picMed = obj.get("picture_medium")?.asString
-                        val directPic = listOfNotNull(picXl, picBig, picMed).firstOrNull { isValidArtistImageUrl(it) }
-
-                        val catalogMatch = findVerifiedSummary(name)
-                        val verifiedPic = catalogMatch?.imageUrl?.takeIf { isValidArtistImageUrl(it) }
-                            ?: directPic
-
-                        if (verifiedPic == null || !isValidArtistImageUrl(verifiedPic)) {
-                            continue
+        // 1.5 If user has personal listening/taste affinity artists, populate Spotlight from THEIR real taste + related artists first
+        if (cleanAffinity.isNotEmpty()) {
+            val spotlightCandidates = (cleanAffinity.take(4) +
+                cleanAffinity.take(2).flatMap { getGenuineRelatedArtistNames(it).take(2) })
+                .filter { TasteProfileManager.isAllowedSpotlightScript(it, explicitAffinitySet) }
+                .distinctBy { it.lowercase() }
+            for (artistName in spotlightCandidates) {
+                if (resolved.size >= 5) break
+                val summary = findVerifiedSummary(artistName)
+                    ?: searchArtists(artistName).firstOrNull { isValidArtistImageUrl(it.imageUrl) }?.let {
+                        ArtistSummary(name = it.name, imageUrl = it.imageUrl, genre = "Artist", topTrackTitle = "")
+                    }
+                if (summary != null && isValidArtistImageUrl(summary.imageUrl) &&
+                    resolved.none { it.name.equals(summary.name, ignoreCase = true) }
+                ) {
+                    var topTitle = summary.topTrackTitle
+                    var topArtwork = summary.topTrackArtworkUrl
+                    if (topTitle.isBlank() && musicRepository != null) {
+                        val first = try { musicRepository.getArtistTracks(summary.name).getOrNull()?.firstOrNull() } catch (_: Exception) { null }
+                        if (first != null) {
+                            topTitle = first.title
+                            topArtwork = first.artworkUrl.takeIf { it.isNotBlank() }
                         }
-
-                        var topTitle = catalogMatch?.topTrackTitle.orEmpty()
-                        var topArtwork: String? = catalogMatch?.topTrackArtworkUrl
-
-                        if (topTitle.isBlank() && musicRepository != null) {
-                            try {
-                                val tracks = musicRepository.getArtistTracks(name).getOrNull()
-                                val first = tracks?.firstOrNull()
-                                if (first != null) {
-                                    topTitle = first.title
-                                    topArtwork = first.artworkUrl.takeIf { it.isNotBlank() }
-                                }
-                            } catch (_: Exception) {}
-                        }
-
-                        if (topTitle.isBlank()) {
-                            topTitle = "Popular Hits"
-                        }
-
-                        val genre = catalogMatch?.genre ?: "Global Trending"
-
-                        resolved.add(
-                            ArtistSummary(
-                                name = name,
-                                imageUrl = verifiedPic,
-                                genre = genre,
-                                topTrackTitle = topTitle,
-                                topTrackArtworkUrl = topArtwork
-                            )
+                    }
+                    resolved.add(
+                        summary.copy(
+                            topTrackTitle = topTitle.ifBlank { "Popular Hits" },
+                            topTrackArtworkUrl = topArtwork
                         )
+                    )
+                }
+            }
+        }
+
+        // 2. Fill remaining slots (or full list for new users) from live Deezer Global Artists Chart
+        try {
+            if (resolved.size < 5) {
+                val chartUrl = "https://api.deezer.com/chart/0/artists?limit=15"
+                val request = Request.Builder()
+                    .url(chartUrl)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .build()
+
+                val responseBody = httpClient.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string() else null
+                }
+
+                if (!responseBody.isNullOrBlank()) {
+                    val json = gson.fromJson(responseBody, JsonObject::class.java)
+                    val data = json.getAsJsonArray("data")
+                    if (data != null) {
+                        for (elem in data) {
+                            if (resolved.size >= 5) break
+                            if (!elem.isJsonObject) continue
+                            val obj = elem.asJsonObject
+                            val name = obj.get("name")?.asString?.trim() ?: continue
+                            if (name.isBlank()) continue
+                            if (!TasteProfileManager.isAllowedSpotlightScript(name, explicitAffinitySet)) continue
+                            if (resolved.any { it.name.equals(name, ignoreCase = true) }) continue
+
+                            val picXl = obj.get("picture_xl")?.asString
+                            val picBig = obj.get("picture_big")?.asString
+                            val picMed = obj.get("picture_medium")?.asString
+                            val directPic = listOfNotNull(picXl, picBig, picMed).firstOrNull { isValidArtistImageUrl(it) }
+
+                            val catalogMatch = findVerifiedSummary(name)
+                            val verifiedPic = catalogMatch?.imageUrl?.takeIf { isValidArtistImageUrl(it) }
+                                ?: directPic
+
+                            if (verifiedPic == null || !isValidArtistImageUrl(verifiedPic)) {
+                                continue
+                            }
+
+                            var topTitle = catalogMatch?.topTrackTitle.orEmpty()
+                            var topArtwork: String? = catalogMatch?.topTrackArtworkUrl
+
+                            if (topTitle.isBlank() && musicRepository != null) {
+                                try {
+                                    val tracks = musicRepository.getArtistTracks(name).getOrNull()
+                                    val first = tracks?.firstOrNull()
+                                    if (first != null) {
+                                        topTitle = first.title
+                                        topArtwork = first.artworkUrl.takeIf { it.isNotBlank() }
+                                    }
+                                } catch (_: Exception) {}
+                            }
+
+                            if (topTitle.isBlank()) {
+                                topTitle = "Popular Hits"
+                            }
+
+                            val genre = catalogMatch?.genre ?: "Global Trending"
+
+                            resolved.add(
+                                ArtistSummary(
+                                    name = name,
+                                    imageUrl = verifiedPic,
+                                    genre = genre,
+                                    topTrackTitle = topTitle,
+                                    topTrackArtworkUrl = topArtwork
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -393,12 +406,15 @@ object ArtistRepository {
             Log.w(TAG, "Failed to fetch live Deezer Global Artists Chart: ${e.message}")
         }
 
-        // 3. Fallback to verified catalog if fewer than 5 valid artists were found
+        // 3. Guarantee at least 5 verified clean artists using verifiedCatalog peers if chart slots were skipped
         if (resolved.size < 5) {
-            for (artist in getInitialSpotlightArtists()) {
+            for (peer in verifiedCatalog) {
                 if (resolved.size >= 5) break
-                if (resolved.none { it.name.equals(artist.name, ignoreCase = true) }) {
-                    resolved.add(artist)
+                if (isValidArtistImageUrl(peer.imageUrl) &&
+                    TasteProfileManager.isAllowedSpotlightScript(peer.name, explicitAffinitySet) &&
+                    resolved.none { it.name.equals(peer.name, ignoreCase = true) }
+                ) {
+                    resolved.add(peer)
                 }
             }
         }
@@ -406,52 +422,158 @@ object ArtistRepository {
         val top5 = resolved.take(5)
         if (top5.isNotEmpty() && storage != null) {
             storage.saveCachedSpotlightArtists(top5)
-            Log.i(TAG, "Successfully cached Top 5 Global Trending Artists for 24h: ${top5.map { it.name }}")
+            Log.i(TAG, "Successfully cached ${top5.size} Spotlight Artists for 24h: ${top5.map { it.name }}")
         }
 
-        top5.ifEmpty { getInitialSpotlightArtists() }
+        top5
+    }
+
+    private fun normalizeArtistText(input: String): String {
+        return input.trim()
+            .lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private val artistUploadNoiseKeywords = listOf(
+        "official", "full song", "full video", "lyrics", "lyric", "audio",
+        "video", "vevo", "topic", "remix", "slowed", "reverb", "cover",
+        "karaoke", "mashup", "version", "soundtrack", "teaser", "trailer",
+        "jukebox", "7clouds", "t-series", "records", "entertainment", "series",
+        "unplugged", "lofi", "lo-fi", "music video", "status"
+    )
+
+    fun isValidArtistCandidateName(candidateName: String, query: String = ""): Boolean {
+        val trimmed = candidateName.trim()
+        val qLower = query.trim().lowercase()
+        val cLower = trimmed.lowercase()
+        if (trimmed.length < 2) return false
+        if (trimmed.length > 48 && qLower.length < 36) return false
+
+        // Reject title/upload delimiters like "The Weeknd | Official Full Song" unless typed explicitly
+        val noiseDelimiters = listOf("|", "//", "【", "】", "[", "]")
+        if (noiseDelimiters.any { d -> cLower.contains(d) && !qLower.contains(d) }) return false
+
+        // Reject parenthetical/bracketed upload tags like "(Official Audio)" unless in query
+        if ((cLower.contains("(") || cLower.contains(")")) && !qLower.contains("(")) {
+            if (artistUploadNoiseKeywords.any { cLower.contains(it) }) return false
+        }
+
+        // Reject upload/channel spam keywords unless user explicitly included that keyword
+        if (artistUploadNoiseKeywords.any { kw ->
+                Regex("""\b${Regex.escape(kw)}\b""").containsMatchIn(cLower) && !qLower.contains(kw)
+            }
+        ) {
+            return false
+        }
+
+        return true
+    }
+
+    /**
+     * Suppresses the Search Artist Spotlight whenever top track results prove the user searched for
+     * a song title (e.g. "die for you", "blinding lights", "american wedding", "tum hi ho")
+     * or an Artist+Song phrase ("arijit singh tum hi ho").
+     */
+    fun isSongTitleDominantQuery(query: String, searchResults: List<Track>): Boolean {
+        val normQ = normalizeArtistText(query)
+        if (normQ.length < 2 || searchResults.isEmpty()) return false
+
+        val stopWords = setOf("the", "a", "an", "and", "of", "in", "to", "feat", "ft", "prod", "dj", "mc", "official")
+        val qTokensRaw = normQ.split(" ").filter { it.isNotBlank() }
+        val qTokens = qTokensRaw.filter { !stopWords.contains(it) }.ifEmpty { qTokensRaw }
+
+        val top5 = searchResults.take(5)
+        var titleMatchCount = 0
+        var artistMatchCount = 0
+
+        for (track in top5) {
+            val normTitle = normalizeArtistText(track.title)
+            val normArtist = normalizeArtistText(track.artist)
+            val isTitleMatch = normTitle.isNotEmpty() && (
+                normTitle == normQ ||
+                    normTitle.startsWith("$normQ ") ||
+                    normTitle.contains(normQ) ||
+                    (qTokens.isNotEmpty() && qTokens.all { qt ->
+                        normTitle.split(" ").any { tt -> tt == qt || (qt.length >= 4 && tt.startsWith(qt)) }
+                    })
+                )
+            if (isTitleMatch) titleMatchCount++
+
+            val primaryArtist = extractPrimaryArtist(track.artist)
+            val isArtistMatch = isGenuineArtistMatch(query, track.artist) ||
+                isGenuineArtistMatch(query, primaryArtist) ||
+                (normArtist == normQ)
+            if (isArtistMatch) artistMatchCount++
+
+            // Detect Artist + Song queries like "the weeknd die for you" or "arijit singh tum hi ho"
+            val aTokens = normalizeArtistText(primaryArtist).split(" ").filter { it.isNotBlank() && !stopWords.contains(it) }
+            if (aTokens.isNotEmpty() && qTokens.size > aTokens.size) {
+                val artistInQuery = aTokens.all { at -> qTokens.contains(at) }
+                val remainingQueryTokens = qTokens.filterNot { aTokens.contains(it) }
+                if (artistInQuery && remainingQueryTokens.isNotEmpty() &&
+                    remainingQueryTokens.all { rt -> normTitle.contains(rt) }
+                ) {
+                    return true
+                }
+            }
+        }
+
+        val matchesKnownCatalogArtist = verifiedCatalog.any { isGenuineArtistMatch(query, it.name) }
+        if (matchesKnownCatalogArtist) {
+            // Only suppress a known catalog artist if top tracks have ZERO artist matches and strong song-title matches
+            return artistMatchCount == 0 && titleMatchCount >= 2
+        }
+
+        // For non-catalog queries: suppress if top results match by song title rather than artist
+        if (titleMatchCount >= 2 && artistMatchCount <= 1) return true
+        if (titleMatchCount >= 1 && artistMatchCount == 0) return true
+
+        // Also check first result directly: if first track title clearly equals/starts with query while artist doesn't
+        val first = top5.first()
+        val firstNormTitle = normalizeArtistText(first.title)
+        if (firstNormTitle.isNotEmpty() &&
+            (firstNormTitle == normQ || firstNormTitle.startsWith("$normQ ")) &&
+            !isGenuineArtistMatch(query, extractPrimaryArtist(first.artist))
+        ) {
+            return true
+        }
+
+        return false
     }
 
     /**
      * Determines whether a candidate artist name genuinely matches the search query.
-     * Prevents false positives so searching pure song titles (e.g. "Tum Hi Ho", "Starboy")
+     * Prevents false positives so searching pure song titles (e.g. "Die For You", "Starboy")
      * never triggers an unrelated artist spotlight hero card.
      */
     fun isGenuineArtistMatch(query: String, artistName: String): Boolean {
-        val qClean = query.trim().lowercase()
-        val aClean = artistName.trim().lowercase()
-        if (qClean.length < 2 || aClean.length < 2) return false
+        if (!isValidArtistCandidateName(artistName, query)) return false
 
-        // Normalize: strip punctuation, collapse whitespace
-        val normQ = qClean.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
-        val normA = aClean.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").replace(Regex("""\s+"""), " ").trim()
-
-        if (normQ.isEmpty() || normA.isEmpty()) return false
+        val normQ = normalizeArtistText(query)
+        val normA = normalizeArtistText(artistName)
+        if (normQ.length < 2 || normA.length < 2) return false
 
         // 1. Exact normalized match (e.g. "the weeknd", "anuv jain", "karan aujla")
         if (normQ == normA) return true
 
-        // 2. Starts with (e.g. "arijit" -> "arijit singh", "coldp" -> "coldplay", "diljit" -> "diljit dosanjh")
-        if (normA.startsWith(normQ) && normQ.length >= 3) return true
-        if (normQ.startsWith(normA) && normA.length >= 3) return true
-
-        // 3. Token-based matching (ignoring common stopwords)
+        // 2. Artist name starts with the query as the user types (e.g. "arijit" -> "arijit singh", "coldp" -> "coldplay")
+        // Do NOT invert (normQ.startsWith(normA)), which causes "american wedding" -> "America".
         val stopWords = setOf("the", "a", "an", "and", "of", "in", "to", "feat", "ft", "prod", "dj", "mc", "official")
         val qTokens = normQ.split(" ").filter { it.isNotBlank() && !stopWords.contains(it) }
         val aTokens = normA.split(" ").filter { it.isNotBlank() && !stopWords.contains(it) }
 
-        if (qTokens.isNotEmpty() && aTokens.isNotEmpty()) {
-            // E.g. query is "weeknd", artist is "the weeknd"
+        if (normA.startsWith(normQ) && normQ.length >= 3 && qTokens.size <= aTokens.size.coerceAtLeast(1)) {
+            return true
+        }
+
+        // 3. Token-based matching (e.g. "weeknd" -> "the weeknd", "artic monkey" -> "arctic monkeys")
+        if (qTokens.isNotEmpty() && aTokens.isNotEmpty() && qTokens.size <= aTokens.size) {
             val allQInA = qTokens.all { qt ->
                 aTokens.any { at -> at == qt || (qt.length >= 3 && at.startsWith(qt)) }
             }
             if (allQInA) return true
-
-            // E.g. query is "the weeknd live", artist is "the weeknd"
-            val allAInQ = aTokens.all { at ->
-                qTokens.any { qt -> qt == at || (at.length >= 3 && qt.startsWith(at)) }
-            }
-            if (allAInQ && aTokens.size >= 2) return true
         }
 
         return false
@@ -459,8 +581,7 @@ object ArtistRepository {
 
     /**
      * Resolves a verified ArtistSummary for the search hero spotlight card.
-     * Prioritizes the local verified catalog (instant, high-resolution 500x500 CDN portraits),
-     * followed by Deezer / YTM artists, and enriches topTrackTitle from searchResults.
+     * Enforces strict artist-only, popularity/verified-source, and non-song-dominant gates.
      */
     suspend fun findMatchedArtist(
         query: String,
@@ -469,50 +590,76 @@ object ArtistRepository {
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return@withContext null
 
+        // 0. Gate out song-title dominant searches (e.g., "die for you", "blinding lights")
+        if (isSongTitleDominantQuery(cleanQuery, searchResults)) {
+            return@withContext null
+        }
+
         // 1. Check verified catalog first (instantaneous match with verified 500x500 portraits)
         for (artist in verifiedCatalog) {
             if (isGenuineArtistMatch(cleanQuery, artist.name)) {
-                val matchingTrack = searchResults.firstOrNull { it.artist.contains(artist.name, ignoreCase = true) }
+                val matchingTrack = searchResults.firstOrNull {
+                    it.artist.contains(artist.name, ignoreCase = true)
+                }
+                val cleanTrackTitle = matchingTrack?.title?.takeIf { isValidArtistCandidateName(it, it) }
                 return@withContext artist.copy(
-                    topTrackTitle = artist.topTrackTitle.ifBlank { matchingTrack?.title ?: "Popular Hits" },
+                    topTrackTitle = artist.topTrackTitle.ifBlank { cleanTrackTitle ?: "Popular Hits" },
                     topTrackArtworkUrl = artist.topTrackArtworkUrl ?: matchingTrack?.artworkUrl
                 )
             }
         }
 
-        // 2. Query searchArtists (parallel Deezer HD + YTM artists)
+        // 2. Query searchArtists (parallel Deezer HD + YTM ARTISTS)
         val candidates = try {
             searchArtists(cleanQuery)
         } catch (_: Exception) {
             emptyList()
         }
 
-        val match = candidates.firstOrNull { isGenuineArtistMatch(cleanQuery, it.name) }
+        // Enforce popularity / verified-artist-shelf authority on external candidates
+        val match = candidates.firstOrNull { candidate ->
+            isGenuineArtistMatch(cleanQuery, candidate.name) &&
+                (candidate.isVerifiedSource || (candidate.nbFan >= 5_000 && candidate.nbAlbum >= 1))
+        }
         if (match != null) {
-            val matchingTrack = searchResults.firstOrNull { it.artist.contains(match.name, ignoreCase = true) }
+            val matchingTrack = searchResults.firstOrNull {
+                it.artist.contains(match.name, ignoreCase = true) ||
+                    isGenuineArtistMatch(match.name, extractPrimaryArtist(it.artist))
+            }
+            val cleanTrackTitle = matchingTrack?.title?.takeIf { !it.contains("|") && it.length <= 60 }
             val pic = if (isValidArtistImageUrl(match.imageUrl)) match.imageUrl else ""
             return@withContext ArtistSummary(
                 name = match.name,
                 imageUrl = pic,
                 genre = "Artist",
-                topTrackTitle = matchingTrack?.title ?: "Popular Hits",
+                topTrackTitle = cleanTrackTitle ?: "Popular Hits",
                 topTrackArtworkUrl = matchingTrack?.artworkUrl
             )
         }
 
-        // 3. Fallback: check if the top search track's artist genuinely matches the query
+        // 3. Conservative fallback: require >= 2 tracks in results whose primary artist genuinely matches query
         if (searchResults.isNotEmpty()) {
-            val firstTrack = searchResults.first()
-            if (isGenuineArtistMatch(cleanQuery, firstTrack.artist)) {
-                val portrait = candidates.firstOrNull { it.name.equals(firstTrack.artist, ignoreCase = true) }?.imageUrl
-                    ?.takeIf { isValidArtistImageUrl(it) } ?: ""
-                return@withContext ArtistSummary(
-                    name = firstTrack.artist,
-                    imageUrl = portrait,
-                    genre = "Artist",
-                    topTrackTitle = firstTrack.title,
-                    topTrackArtworkUrl = firstTrack.artworkUrl
-                )
+            val matchingTracks = searchResults.filter {
+                val primary = extractPrimaryArtist(it.artist)
+                isValidArtistCandidateName(primary, cleanQuery) && isGenuineArtistMatch(cleanQuery, primary)
+            }
+            if (matchingTracks.size >= 2) {
+                val firstTrack = matchingTracks.first()
+                val primaryArtist = extractPrimaryArtist(firstTrack.artist)
+                val matchedCandidate = candidates.firstOrNull {
+                    it.name.equals(primaryArtist, ignoreCase = true) || it.name.equals(firstTrack.artist, ignoreCase = true)
+                }
+                if (matchedCandidate != null && (matchedCandidate.isVerifiedSource || matchedCandidate.nbFan >= 5_000)) {
+                    val portrait = matchedCandidate.imageUrl.takeIf { isValidArtistImageUrl(it) } ?: ""
+                    val cleanTrackTitle = firstTrack.title.takeIf { !it.contains("|") && it.length <= 60 }
+                    return@withContext ArtistSummary(
+                        name = primaryArtist,
+                        imageUrl = portrait,
+                        genre = "Artist",
+                        topTrackTitle = cleanTrackTitle ?: "Popular Hits",
+                        topTrackArtworkUrl = firstTrack.artworkUrl
+                    )
+                }
             }
         }
 
@@ -529,7 +676,15 @@ object ArtistRepository {
         for (artist in verifiedCatalog) {
             val nameLower = artist.name.lowercase()
             if (nameLower == queryLower || nameLower.startsWith(queryLower) || nameLower.contains(queryLower)) {
-                localMatches.add(CuratedArtist(name = artist.name, imageUrl = artist.imageUrl))
+                localMatches.add(
+                    CuratedArtist(
+                        name = artist.name,
+                        imageUrl = artist.imageUrl,
+                        nbFan = 1_000_000,
+                        nbAlbum = 10,
+                        isVerifiedSource = true
+                    )
+                )
             }
         }
 
@@ -546,11 +701,7 @@ object ArtistRepository {
         fun addCandidate(c: CuratedArtist) {
             val norm = c.name.lowercase().trim()
             if (norm.isBlank() || seen.contains(norm)) return
-
-            // Filter out spam/lyric/fan channels
-            val spamKeywords = listOf("lyrics", "7clouds", "karaoke", "mix", "vevo", "records", "entertainment", "series", "topic")
-            val isSpam = spamKeywords.any { kw -> norm.contains(kw) && !queryLower.contains(kw) }
-            if (isSpam) return
+            if (!isValidArtistCandidateName(c.name, cleanQuery)) return
 
             seen.add(norm)
             combined.add(c)
@@ -569,9 +720,12 @@ object ArtistRepository {
             val existing = combined.find { it.name.equals(y.name, ignoreCase = true) }
             if (existing == null) {
                 addCandidate(y)
-            } else if (existing.imageUrl.isBlank() && y.imageUrl.isNotBlank()) {
+            } else {
                 val idx = combined.indexOf(existing)
-                combined[idx] = existing.copy(imageUrl = y.imageUrl)
+                combined[idx] = existing.copy(
+                    imageUrl = existing.imageUrl.ifBlank { y.imageUrl },
+                    isVerifiedSource = existing.isVerifiedSource || y.isVerifiedSource
+                )
             }
         }
 
@@ -596,6 +750,8 @@ object ArtistRepository {
                 }
             }
 
+            if (artist.isVerifiedSource) score += 200
+            if (artist.nbFan >= 5_000 && artist.nbAlbum >= 1) score += 150
             if (artist.imageUrl.isNotBlank()) {
                 score += 50
             }
@@ -625,15 +781,26 @@ object ArtistRepository {
                 if (!item.isJsonObject) continue
                 val obj = item.asJsonObject
                 val name = obj.get("name")?.asString?.trim() ?: continue
+                if (!isValidArtistCandidateName(name, query)) continue
+                val nbFan = obj.get("nb_fan")?.asInt ?: 0
+                val nbAlbum = obj.get("nb_album")?.asInt ?: 0
                 val rawPic = obj.get("picture_xl")?.asString
                     ?: obj.get("picture_big")?.asString
                     ?: obj.get("picture_medium")?.asString
                     ?: obj.get("picture")?.asString
                     ?: ""
                 val pic = rawPic.takeIf { isValidArtistImageUrl(it) } ?: ""
-                list.add(CuratedArtist(name = name, imageUrl = pic))
+                list.add(
+                    CuratedArtist(
+                        name = name,
+                        imageUrl = pic,
+                        nbFan = nbFan,
+                        nbAlbum = nbAlbum,
+                        isVerifiedSource = nbFan >= 15_000 && nbAlbum >= 1
+                    )
+                )
             }
-            list
+            list.sortedByDescending { it.nbFan }
         } catch (e: Exception) {
             Log.w(TAG, "searchDeezerArtists failed: ${e.message}")
             emptyList()
@@ -688,6 +855,7 @@ object ArtistRepository {
                 }
 
                 var title = ""
+                var subtitle = ""
                 try {
                     val flexCols = r.getAsJsonArray("flexColumns")
                     if (flexCols != null && flexCols.size() > 0) {
@@ -698,7 +866,23 @@ object ArtistRepository {
                             title = runs.get(0).asJsonObject.get("text")?.asString ?: ""
                         }
                     }
+                    if (flexCols != null && flexCols.size() > 1) {
+                        val col1 = flexCols.get(1).asJsonObject
+                            .getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                        val runs1 = col1?.getAsJsonObject("text")?.getAsJsonArray("runs")
+                        if (runs1 != null) {
+                            subtitle = runs1.mapNotNull { it.asJsonObject.get("text")?.asString }.joinToString("")
+                        }
+                    }
                 } catch (_: Exception) {}
+
+                val isStrictYtmArtist = subtitle.contains("artist", ignoreCase = true)
+                if (subtitle.isNotBlank() && !isStrictYtmArtist) {
+                    continue
+                }
+                if (!isValidArtistCandidateName(title, query)) {
+                    continue
+                }
 
                 var thumb = ""
                 try {
@@ -716,7 +900,13 @@ object ArtistRepository {
                         thumb.replace(Regex("=w\\d+-h\\d+.*"), "=w544-h544-l90-rj")
                     } else ""
                     val validThumb = cleanThumb.takeIf { isValidArtistImageUrl(it) } ?: ""
-                    list.add(CuratedArtist(name = title.trim(), imageUrl = validThumb))
+                    list.add(
+                        CuratedArtist(
+                            name = title.trim(),
+                            imageUrl = validThumb,
+                            isVerifiedSource = isStrictYtmArtist
+                        )
+                    )
                 }
             }
             list
@@ -856,6 +1046,39 @@ object ArtistRepository {
 
         artistCache[cacheKey] = detail
         detail
+    }
+
+    /**
+     * Fetches genuine related/similar artist names for discovery without leaking unrelated regional charts.
+     */
+    suspend fun getGenuineRelatedArtistNames(artistName: String): List<String> = withContext(Dispatchers.IO) {
+        val primary = extractPrimaryArtist(artistName)
+        if (primary.isBlank()) return@withContext emptyList()
+        val cacheKey = primary.trim().lowercase()
+        artistCache[cacheKey]?.relatedArtists?.map { it.name }?.takeIf { it.isNotEmpty() }?.let { cached ->
+            // Prefer real YTM fans-like rather than random cross-genre catalog fill
+            if (cached.size >= 2) return@withContext cached
+        }
+        val summaryMatch = findVerifiedSummary(primary)
+        val resolvedName = summaryMatch?.name ?: primary
+        val yt = runCatching { fetchArtistFromInnerTube(resolvedName) }.getOrNull()
+        val ytRelated = yt?.fansAlsoLike?.map { it.name }?.filter { it.isNotBlank() && !it.equals(resolvedName, ignoreCase = true) }.orEmpty()
+        if (ytRelated.isNotEmpty()) return@withContext ytRelated
+
+        // Same-genre fallback from verified catalog (never cross-language random mix)
+        val targetGenre = summaryMatch?.genre?.lowercase().orEmpty()
+        if (targetGenre.isNotBlank()) {
+            val tokens = targetGenre.split("/", ",", " ").map { it.trim() }.filter { it.length >= 3 }
+            verifiedCatalog
+                .filter { !it.name.equals(resolvedName, ignoreCase = true) }
+                .filter { candidate ->
+                    val cg = candidate.genre.lowercase()
+                    tokens.any { cg.contains(it) }
+                }
+                .map { it.name }
+        } else {
+            emptyList()
+        }
     }
 
     private fun formatListenerPill(raw: String): String {

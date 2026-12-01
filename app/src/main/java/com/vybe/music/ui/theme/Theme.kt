@@ -24,8 +24,13 @@ private val DarkColorScheme = darkColorScheme(
     onBackground = PureWhite,
     surface = AmoledBlack,
     onSurface = PureWhite,
-    surfaceVariant = FrostedDarkSurface,
+    surfaceVariant = androidx.compose.ui.graphics.Color(0xFF141414),
     onSurfaceVariant = TextSecondary,
+    surfaceContainerLowest = AmoledBlack,
+    surfaceContainerLow = androidx.compose.ui.graphics.Color(0xFF0D0D0D),
+    surfaceContainer = androidx.compose.ui.graphics.Color(0xFF121212),
+    surfaceContainerHigh = androidx.compose.ui.graphics.Color(0xFF181818),
+    surfaceContainerHighest = androidx.compose.ui.graphics.Color(0xFF202020),
     outline = TranslucentGlassHighlight,
     surfaceTint = androidx.compose.ui.graphics.Color.Transparent
 )

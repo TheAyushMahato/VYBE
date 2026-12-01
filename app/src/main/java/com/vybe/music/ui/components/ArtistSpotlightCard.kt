@@ -75,82 +75,23 @@ fun ArtistSpotlightCard(
     artists: List<ArtistSummary>,
     onPlayArtistClick: (ArtistSummary) -> Unit,
     onViewArtistClick: (ArtistSummary) -> Unit,
-    shape: Shape = RoundedCornerShape(8.dp),
+    shape: Shape = RoundedCornerShape(24.dp),
     modifier: Modifier = Modifier
 ) {
-    if (artists.isEmpty()) return
-
-    val displayArtists = remember(artists) {
-        if (artists.size == 1) artists
-        else if (artists.size >= 5) artists.take(5)
-        else (artists + ArtistRepository.getInitialSpotlightArtists()).distinctBy { it.name.lowercase() }.take(5)
-    }
-
-    val pagerState = rememberPagerState(pageCount = { displayArtists.size })
-
-    // Calm 15-second auto-advance, immediately paused/reset whenever the user interacts
-    LaunchedEffect(pagerState, displayArtists.size) {
-        if (displayArtists.size <= 1) return@LaunchedEffect
-        while (isActive) {
-            delay(15_000L)
-            if (!pagerState.isScrollInProgress) {
-                val nextPage = (pagerState.currentPage + 1) % displayArtists.size
-                pagerState.animateScrollToPage(
-                    nextPage,
-                    animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing)
-                )
-            }
-        }
-    }
+    val focusedArtist = artists.firstOrNull() ?: return
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(256.dp)
             .clip(shape)
-            .background(Color(0xFF121214))
+            .background(Color(0xFF121212))
     ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val artist = displayArtists.getOrElse(page) { displayArtists[0] }
-            ArtistSpotlightSlide(
-                artist = artist,
-                onPlayArtistClick = { onPlayArtistClick(artist) },
-                onViewArtistClick = { onViewArtistClick(artist) }
-            )
-        }
-
-        // ── Top-Right: Minimal Borderless 5-Dot Indicator Row ──────────────────
-        if (displayArtists.size > 1) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 22.dp, end = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(displayArtists.size) { index ->
-                    val isSelected = pagerState.currentPage == index
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (isSelected) 14.dp else 5.dp,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "spotlight_dot_width"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .height(5.dp)
-                            .width(dotWidth)
-                            .clip(CircleShape)
-                            .background(if (isSelected) Color.White else Color.White.copy(alpha = 0.25f))
-                    )
-                }
-            }
-        }
+        ArtistSpotlightSlide(
+            artist = focusedArtist,
+            onPlayArtistClick = { onPlayArtistClick(focusedArtist) },
+            onViewArtistClick = { onViewArtistClick(focusedArtist) }
+        )
     }
 }
 
@@ -218,16 +159,16 @@ private fun ArtistSpotlightSlide(
             }
         }
 
-        // ── Smooth vertical gradient fading into solid #121214 at 0.62f to 1.0f ──
+        // ── Smooth vertical gradient fading into solid #121212 at 0.62f to 1.0f ──
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.35f to Color(0xFF121214).copy(alpha = 0.45f),
-                        0.62f to Color(0xFF121214),
-                        1.0f to Color(0xFF121214)
+                        0.35f to Color(0xFF121212).copy(alpha = 0.45f),
+                        0.62f to Color(0xFF121212),
+                        1.0f to Color(0xFF121212)
                     )
                 )
         )
@@ -239,11 +180,11 @@ private fun ArtistSpotlightSlide(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // ── Top-Left: Clean Borderless ARTIST SPOTLIGHT Pill ──
+            // ── Top-Left: Frosted Glass ARTIST SPOTLIGHT Pill (matches Vybe Flow badge) ──
             Row(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color(0xFF1E1E22))
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.14f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -251,15 +192,15 @@ private fun ArtistSpotlightSlide(
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(14.dp)
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = "ARTIST SPOTLIGHT",
-                    color = Color.White.copy(alpha = 0.88f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.6.sp
+                    letterSpacing = 1.2.sp,
+                    color = Color.White.copy(alpha = 0.90f)
                 )
             }
 
@@ -273,7 +214,7 @@ private fun ArtistSpotlightSlide(
                     modifier = Modifier
                         .size(82.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1C1C1E))
+                        .background(Color(0xFF1C1C1C))
                         .bouncyClickable(pressedScale = 0.94f) {
                             onViewArtistClick()
                         },

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -60,6 +62,7 @@ import dev.chrisbanes.haze.haze
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,16 +85,22 @@ fun SettingsScreen(
     historyCount: Int = 0,
     streamingQuality: com.vybe.music.model.AudioQuality = com.vybe.music.model.AudioQuality.MAX,
     onQualitySelected: (com.vybe.music.model.AudioQuality) -> Unit = {},
-    onUpdateDisplayName: (String) -> Unit = {}
+    onUpdateDisplayName: (String) -> Unit = {},
+    onOpenArtistDetail: (String) -> Unit = {},
+    onNavigateToLibrary: () -> Unit = {}
 ) {
     val showAccountSyncByVm by viewModel.showAccountSync.collectAsState()
     var showAccountSyncScreen by rememberSaveable { mutableStateOf(false) }
     var activeSubScreen by rememberSaveable { mutableStateOf(SettingsSubScreen.NONE) }
     var showQualitySheet by remember { mutableStateOf(false) }
+    var showFollowingSheet by remember { mutableStateOf(false) }
 
     val currentUser by viewModel.currentUser.collectAsState()
     val userPhotoUrl by viewModel.userPhotoUrl.collectAsState()
     val userEmail by viewModel.userEmail.collectAsState()
+    val followedArtists by viewModel.followedArtists.collectAsState()
+    val smartRec by viewModel.homeSmartRecommendation.collectAsState()
+    val topGenre = remember(smartRec.topGenres) { smartRec.topGenres.firstOrNull().orEmpty() }
 
     val context = LocalContext.current
     val storage = remember { com.vybe.music.data.LocalMusicStorage(context) }
@@ -182,88 +191,272 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                top = statusBarTop + 64.dp,
+                top = statusBarTop + 82.dp,
                 bottom = contentPadding.calculateBottomPadding() + 24.dp
             )
         ) {
-            // ── Section 1: Account ──
-            item {
-                SectionHeader(title = "Account")
+            // ── Section 1: Pure-AMOLED User Profile Grouped Card ──
+            item(key = "settings_profile_header") {
+                val resolvedName = (currentUser?.displayName ?: displayName).ifBlank { "VYBE Listener" }
+                val initials = remember(resolvedName) {
+                    resolvedName.trim()
+                        .split(Regex("\\s+"))
+                        .filter { it.isNotBlank() }
+                        .take(2)
+                        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+                        .joinToString("")
+                        .ifBlank { "V" }
+                }
+                val vibeLabel = if (topGenre.isNotBlank()) "✦ $topGenre" else "✦ VYBE Listener"
+                val accountSubtitle = userEmail
+                    ?: currentUser?.email
+                    ?: if (currentUser != null) "Google Connected" else "Sign in to backup & sync"
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .padding(horizontal = 16.dp)
                 ) {
-                    Box(
+                    // Upper Profile Block
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(getGroupedCardShape(0, 1))
-                            .background(Color(0xFF141414))
-                            .bouncyClickable(pressedScale = 0.97f) {
+                            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
+                            .background(Color(0xFF121212))
+                            .bouncyClickable(pressedScale = 0.98f) {
                                 showAccountSyncScreen = true
                             }
-                            .padding(horizontal = 16.dp, vertical = 15.dp)
+                            .padding(horizontal = 18.dp, vertical = 18.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 48.dp × 48.dp profile avatar tile
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF1F1F1F)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!userPhotoUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(userPhotoUrl)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = "Profile Avatar",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = "Profile",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
+                            // 60.dp circular user avatar (photo or crisp initials fallback)
+                            if (!userPhotoUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(userPhotoUrl)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = resolvedName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(60.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1C1C1C))
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(60.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1C1C1C)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = initials,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
                                     )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(14.dp))
+                            Spacer(modifier = Modifier.width(16.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = currentUser?.displayName ?: displayName,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = resolvedName,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
+                                Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = currentUser?.email ?: if (currentUser != null) "Google Connected" else "Sign in to backup & sync",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    color = Color(0xFF9E9E9E),
+                                    text = accountSubtitle,
+                                    fontSize = 12.5.sp,
+                                    color = Color(0xFF9A9AA0),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(modifier = Modifier.height(7.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1C1C1C))
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = vibeLabel,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Cloud Sync ›",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFF9A9AA0)
+                                    )
+                                }
                             }
+                        }
 
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = Color(0xFF9E9E9E),
-                                modifier = Modifier.size(18.dp)
+                        // Followed Artists Avatar Preview Strip (only when following >= 1 artist)
+                        if (followedArtists.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF181818))
+                                    .bouncyClickable(pressedScale = 0.98f) { showFollowingSheet = true }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val previewArtists = followedArtists.take(4)
+                                Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+                                    previewArtists.forEach { fa ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF121212))
+                                                .padding(2.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF242424)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (fa.imageUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = ImageRequest.Builder(LocalContext.current)
+                                                        .data(fa.imageUrl)
+                                                        .crossfade(true)
+                                                        .build(),
+                                                    contentDescription = fa.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = fa.name.firstOrNull()?.uppercase() ?: "A",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Following ${followedArtists.size} artist${if (followedArtists.size == 1) "" else "s"}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFB8B8BE),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "›",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF8E8E93)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    // Joined 3-Column Metric Strip (Following | Liked | Playlists)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Tile 1: Following
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 8.dp))
+                                .background(Color(0xFF121212))
+                                .bouncyClickable(pressedScale = 0.96f) { showFollowingSheet = true }
+                                .padding(vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "${followedArtists.size}",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Following",
+                                fontSize = 12.sp,
+                                color = Color(0xFF9A9AA0)
+                            )
+                        }
+
+                        // Tile 2: Liked
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF121212))
+                                .bouncyClickable(pressedScale = 0.96f) { onNavigateToLibrary() }
+                                .padding(vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "$likedCount",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Liked",
+                                fontSize = 12.sp,
+                                color = Color(0xFF9A9AA0)
+                            )
+                        }
+
+                        // Tile 3: Playlists
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 24.dp))
+                                .background(Color(0xFF121212))
+                                .bouncyClickable(pressedScale = 0.96f) { onNavigateToLibrary() }
+                                .padding(vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "$playlistsCount",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Playlists",
+                                fontSize = 12.sp,
+                                color = Color(0xFF9A9AA0)
                             )
                         }
                     }
@@ -366,6 +559,7 @@ fun SettingsScreen(
             onDismissRequest = { showQualitySheet = false },
             sheetState = sheetState,
             containerColor = Color(0xFF141414),
+            tonalElevation = 0.dp,
             scrimColor = Color.Black.copy(alpha = 0.65f),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
@@ -444,6 +638,7 @@ fun SettingsScreen(
             onDismissRequest = { activeSheetTitle = null },
             sheetState = sheetState,
             containerColor = Color(0xFF141414),
+            tonalElevation = 0.dp,
             scrimColor = Color.Black.copy(alpha = 0.65f),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
@@ -483,6 +678,179 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White
                     )
+                }
+            }
+        }
+    }
+
+    // Interactive Following Artists Bottom Sheet
+    if (showFollowingSheet) {
+        val followingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showFollowingSheet = false },
+            sheetState = followingSheetState,
+            containerColor = Color(0xFF0E0E0E),
+            tonalElevation = 0.dp,
+            scrimColor = Color.Black.copy(alpha = 0.72f),
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = 12.dp)
+                        .size(width = 38.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.25f))
+                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Following",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF1C1C1C))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "${followedArtists.size}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (followedArtists.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFF121212))
+                            .padding(horizontal = 20.dp, vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "No artists followed yet",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Follow artists from their profile page to see their latest tracks on Home",
+                            fontSize = 13.sp,
+                            color = Color(0xFF9A9AA0),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(
+                            items = followedArtists,
+                            key = { it.id },
+                            contentType = { "followed_artist_row" }
+                        ) { artist ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF121212))
+                                    .bouncyClickable(pressedScale = 0.98f) {
+                                        showFollowingSheet = false
+                                        onOpenArtistDetail(artist.name)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (artist.imageUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(artist.imageUrl)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = artist.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1C1C1C))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1C1C1C)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Text(
+                                    text = artist.name,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1C1C1C))
+                                        .bouncyClickable(pressedScale = 0.92f) {
+                                            viewModel.toggleFollowArtist(artist.name, artist.imageUrl, artist.id)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Following",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

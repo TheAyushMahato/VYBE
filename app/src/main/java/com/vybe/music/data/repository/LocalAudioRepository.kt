@@ -76,11 +76,11 @@ object LocalAudioRepository {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.RELATIVE_PATH else MediaStore.Audio.Media.DATA
         )
 
-        // Select songs longer than 15s OR any valid song in Music/VYBE/ even if duration is not yet indexed
+        // Select songs >= 60s (excludes short notification/ringtone/alarm clips < 1 min)
         val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 15000) OR (${MediaStore.Audio.Media.RELATIVE_PATH} LIKE '%Music/VYBE%' AND ${MediaStore.Audio.Media.SIZE} > 50000) OR (${MediaStore.Audio.Media.DATA} LIKE '%/Music/VYBE/%' AND ${MediaStore.Audio.Media.SIZE} > 50000)"
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 60000) OR (${MediaStore.Audio.Media.RELATIVE_PATH} LIKE '%Music/VYBE%' AND ${MediaStore.Audio.Media.SIZE} > 50000 AND (${MediaStore.Audio.Media.DURATION} = 0 OR ${MediaStore.Audio.Media.DURATION} >= 60000)) OR (${MediaStore.Audio.Media.DATA} LIKE '%/Music/VYBE/%' AND ${MediaStore.Audio.Media.SIZE} > 50000 AND (${MediaStore.Audio.Media.DURATION} = 0 OR ${MediaStore.Audio.Media.DURATION} >= 60000))"
         } else {
-            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 15000) OR (${MediaStore.Audio.Media.DATA} LIKE '%/Music/VYBE/%' AND ${MediaStore.Audio.Media.SIZE} > 50000)"
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 60000) OR (${MediaStore.Audio.Media.DATA} LIKE '%/Music/VYBE/%' AND ${MediaStore.Audio.Media.SIZE} > 50000 AND (${MediaStore.Audio.Media.DURATION} = 0 OR ${MediaStore.Audio.Media.DURATION} >= 60000))"
         }
         val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
 
@@ -123,6 +123,11 @@ object LocalAudioRepository {
                     // Accept files in Music/VYBE/ even if duration hasn't finished indexing yet
                     if (isVybeFolder && durationMs <= 0L) {
                         durationMs = if (size > 0L) ((size * 8) / 256000L) * 1000L else 210000L
+                    }
+
+                    // Strict < 1 minute exclusion for Local Songs
+                    if (durationMs < 60_000L) {
+                        continue
                     }
 
                     // Verify supported audio format extension

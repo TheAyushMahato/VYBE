@@ -8,6 +8,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.google.firebase.analytics.FirebaseAnalytics
+import com.vybe.music.data.audio.VybeMediaCache
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -15,6 +16,7 @@ class VybeApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        VybeMediaCache.ensureCacheSchemaMigrated(this)
         try {
             val analytics = FirebaseAnalytics.getInstance(this)
             analytics.setAnalyticsCollectionEnabled(true)
