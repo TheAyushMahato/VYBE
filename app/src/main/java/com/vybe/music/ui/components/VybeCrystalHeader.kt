@@ -51,6 +51,7 @@ import coil.request.ImageRequest
 @Composable
 fun VybeCrystalHeader(
     title: String,
+    titleAlpha: Float = 1f,
     onSearchClick: () -> Unit = {},
     onProfileClick: () -> Unit = {},
     userPhotoUrl: String? = null,
@@ -58,27 +59,11 @@ fun VybeCrystalHeader(
     onBackClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val headerShape = remember { RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) }
-    val glassRimStroke = remember {
-        BorderStroke(
-            0.9.dp,
-            Brush.verticalGradient(
-                listOf(
-                    Color.Transparent,
-                    Color.White.copy(alpha = 0.05f),
-                    Color.White.copy(alpha = 0.18f)
-                )
-            )
-        )
-    }
-
     Box(
         modifier = modifier
             .fillMaxWidth()
             .zIndex(10f)
-            .clip(headerShape)
-            .background(Color.Black.copy(alpha = 0.28f), headerShape)
-            .border(glassRimStroke, headerShape)
+            .background(Color.Black)
     ) {
         Row(
             modifier = Modifier
@@ -113,7 +98,7 @@ fun VybeCrystalHeader(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.5).sp,
                         fontSize = 28.sp,
-                        color = Color.White
+                        color = Color.White.copy(alpha = titleAlpha)
                     )
                 )
             } else {
@@ -124,7 +109,7 @@ fun VybeCrystalHeader(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.5).sp,
                         fontSize = 28.sp,
-                        color = Color.White
+                        color = Color.White.copy(alpha = titleAlpha)
                     )
                 )
 
